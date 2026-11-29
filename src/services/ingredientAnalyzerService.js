@@ -1,324 +1,393 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import db from '../data/ingredientsDb.json';
 
-const STATUSES = ['GÃ¼venli', 'Dikkatli KullanÄ±lmalÄ±', 'YÃ¼ksek Risk'];
+const STATUSES = ['Güvenli', 'Dikkatli Kullanýlmalý', 'Yüksek Risk'];
+const SCAN_CACHE_KEY = '@skincycle_scan_cache_v1';
 
 export const SAMPLE_INGREDIENTS =
-  'Aqua, Niacinamide, Glycerin, Salicylic Acid, Centella Asiatica Extract, Sodium Hyaluronate, Isopropyl Myristate, Phenoxyethanol, Parfum';
+    'Aqua, Niacinamide, Glycerin, Salicylic Acid, Centella Asiatica Extract, Sodium Hyaluronate, Isopropyl Myristate, Phenoxyethanol, Parfum';
 
-export const hasApiKey = () => !!(process.env.EXPO_PUBLIC_GEMINI_API_KEY || '').trim();
+const getApiKeys = () => {
+    const rawCombined = [
+        process.env.EXPO_PUBLIC_GEMINI_API_KEYS || '',
+        process.env.EXPO_PUBLIC_GEMINI_API_KEY || '',
+    ].join(',');
 
-/* -------------------- HÄ±zlÄ± Yerel SÃ¶zlÃ¼k Ä°ndeksi -------------------- */
+    return [
+        ...new Set(
+            rawCombined
+                .split(/[,;\s]+/)
+                .map((k) => k.trim())
+                .filter(Boolean)
+        ),
+    ];
+};
+
+export const hasApiKey = () => getApiKeys().length > 0;
+
+/* -------------------- Hýzlý Yerel Sözlük Ýndeksi -------------------- */
 
 const normalizeKey = (str) =>
-  String(str ?? '')
-    .toLowerCase()
-    .replace(/\s+/g, ' ')
-    .trim();
+    String(str ?? '')
+        .toLowerCase()
+        .replace(/\s+/g, ' ')
+        .trim();
 
 const DB_MAP = new Map();
 for (const entry of db.ingredients) {
-  DB_MAP.set(normalizeKey(entry.name), entry);
-  if (Array.isArray(entry.aliases)) {
-    for (const alias of entry.aliases) {
-      DB_MAP.set(normalizeKey(alias), entry);
+    DB_MAP.set(normalizeKey(entry.name), entry);
+    if (Array.isArray(entry.aliases)) {
+        for (const alias of entry.aliases) {
+            DB_MAP.set(normalizeKey(alias), entry);
+        }
     }
-  }
 }
 
 const parseIngredients = (text) =>
-  text
-    .replace(/^\s*(ingredients|iÃ§indekiler|iÃ§erik)\s*:/i, '')
-    .split(/[,;\n]+/)
-    .map((s) => s.replace(/\.$/, '').trim())
-    .filter(Boolean);
+    text
+        .replace(/^\s*(ingredients|içindekiler|içerik)\s*:/i, '')
+        .split(/[,;\n]+/)
+        .map((s) => s.replace(/\.$/, '').trim())
+        .filter(Boolean);
 
 const findInDb = (rawName) => {
-  const full = normalizeKey(rawName);
-  if (DB_MAP.has(full)) return DB_MAP.get(full);
+    const full = normalizeKey(rawName);
+    if (DB_MAP.has(full)) return DB_MAP.get(full);
 
-  // YÃ¼zde ifadelerini temizle (Ã¶rn: "Salicylic Acid 2%")
-  const noPercent = full.replace(/\s*\d+(\.\d+)?\s*%/g, '').trim();
-  if (DB_MAP.has(noPercent)) return DB_MAP.get(noPercent);
+    const noPercent = full.replace(/\s*\d+(\.\d+)?\s*%/g, '').trim();
+    if (DB_MAP.has(noPercent)) return DB_MAP.get(noPercent);
 
-  // Parantez iÃ§ini Ã§Ä±kar (Ã¶rn: "Butyrospermum Parkii (Shea) Butter" -> "Butyrospermum Parkii Butter")
-  const withoutParens = noPercent.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
-  if (DB_MAP.has(withoutParens)) return DB_MAP.get(withoutParens);
+    const withoutParens = noPercent.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
+    if (DB_MAP.has(withoutParens)) return DB_MAP.get(withoutParens);
 
-  // Parantez iÃ§indeki alternatife bak (Ã¶rn: "Aqua (Water)" -> "water")
-  const parenMatch = noPercent.match(/\(([^)]+)\)/);
-  if (parenMatch) {
-    const inside = normalizeKey(parenMatch[1]);
-    if (DB_MAP.has(inside)) return DB_MAP.get(inside);
-  }
+    const parenMatch = noPercent.match(/\(([^)]+)\)/);
+    if (parenMatch) {
+        const inside = normalizeKey(parenMatch[1]);
+        if (DB_MAP.has(inside)) return DB_MAP.get(inside);
+    }
 
-  return null;
+    return null;
 };
 
 const buildWarning = (e) => {
-  const w = [];
-  if (e.comedogenic >= 4) w.push('GÃ¶zenek tÄ±kama riski yÃ¼ksek.');
-  else if (e.comedogenic === 3) w.push('Komedojenik olabilir.');
-  if (!e.fungalSafe) w.push('Mantar aknesi (Malassezia) riski.');
-  if (e.safety >= 6) w.push('Hassas ciltlerde tahriÅŸ / alerji riski.');
-  else if (e.safety >= 4) w.push('Hassas ciltlerde dikkatli kullanÄ±lmalÄ±.');
-  return w.length ? w.join(' ') : null;
+    const w = [];
+    if (e.comedogenic >= 4) w.push('Gözenek týkama riski yüksek.');
+    else if (e.comedogenic === 3) w.push('Komedojenik olabilir.');
+    if (!e.fungalSafe) w.push('Mantar aknesi (Malassezia) riski.');
+    if (e.safety >= 6) w.push('Hassas ciltlerde tahriþ / alerji riski.');
+    else if (e.safety >= 4) w.push('Hassas ciltlerde dikkatli kullanýlmalý.');
+    return w.length ? w.join(' ') : null;
 };
 
 const toItemFromDb = (originalName, hit) => {
-  const base = {
-    name: originalName,
-    role: hit.role,
-    comedogenic: hit.comedogenic,
-    safety: hit.safety,
-    fungalSafe: hit.fungalSafe,
-  };
-  return { ...base, warning: buildWarning(base) };
+    const base = {
+        name: originalName,
+        role: hit.role,
+        comedogenic: hit.comedogenic,
+        safety: hit.safety,
+        fungalSafe: hit.fungalSafe,
+    };
+    return { ...base, warning: buildWarning(base) };
 };
 
 const computeStatus = (items) => {
-  const maxSafety = Math.max(0, ...items.map((i) => i.safety));
-  const maxCom = Math.max(0, ...items.map((i) => i.comedogenic));
-  const fungalBad = items.some((i) => !i.fungalSafe);
-  if (maxSafety >= 7 || maxCom >= 5) return STATUSES[2];
-  if (maxSafety >= 4 || maxCom >= 3 || fungalBad) return STATUSES[1];
-  return STATUSES[0];
+    const maxSafety = Math.max(0, ...items.map((i) => i.safety));
+    const maxCom = Math.max(0, ...items.map((i) => i.comedogenic));
+    const fungalBad = items.some((i) => !i.fungalSafe);
+    if (maxSafety >= 7 || maxCom >= 5) return STATUSES[2];
+    if (maxSafety >= 4 || maxCom >= 3 || fungalBad) return STATUSES[1];
+    return STATUSES[0];
 };
 
 const buildMarketingTrap = (items) => {
-  if (items.length < 6) {
-    return 'Liste kÄ±sa olduÄŸu iÃ§in baÅŸtaki (baz/etkin) ve sondaki (eser miktar) iÃ§erikleri karÅŸÄ±laÅŸtÄ±rmak anlamlÄ± deÄŸil. Etiketlerde iÃ§erikler Ã§oktan aza sÄ±ralanÄ±r; ilk maddeler formÃ¼lÃ¼n asÄ±l gÃ¶vdesidir.';
-  }
-  const top = items.slice(0, 5).map((i) => i.name).join(', ');
-  const tail = items.slice(-3).map((i) => i.name).join(', ');
-  const tailKnown = items.slice(-3).filter((i) => i.role !== 'SÃ¶zlÃ¼kte bulunamadÄ±');
-  const tailNote = tailKnown.length
-    ? ` Sondaki "${tailKnown.map((i) => i.name).join(', ')}" gibi iÃ§erikler eser miktardadÄ±r; ambalajda Ã¶ne Ã§Ä±karÄ±lsa bile etkisi sÄ±nÄ±rlÄ± olabilir.`
-    : ' Sondaki iÃ§erikler eser miktardadÄ±r; ambalajdaki iddialar bu maddelere dayanÄ±yorsa etkisi sÄ±nÄ±rlÄ± olabilir.';
-  return `Etiketlerde iÃ§erikler Ã§oktan aza sÄ±ralanÄ±r. GerÃ§ek baz ve etkin aktifler: ${top}. Eser miktar / pazarlama iÃ§erikleri: ${tail}.${tailNote}`;
+    if (items.length < 6) {
+        return 'Liste kýsa olduðu için baþtaki (baz/etkin) ve sondaki (eser miktar) içerikleri karþýlaþtýrmak anlamlý deðil. Etiketlerde içerikler çoktan aza sýralanýr; ilk maddeler formülün asýl gövdesidir.';
+    }
+    const top = items.slice(0, 5).map((i) => i.name).join(', ');
+    const tail = items.slice(-3).map((i) => i.name).join(', ');
+    const tailKnown = items.slice(-3).filter((i) => i.role !== 'Sözlükte bulunamadý');
+    const tailNote = tailKnown.length
+        ? ` Sondaki "${tailKnown.map((i) => i.name).join(', ')}" gibi içerikler eser miktardadýr; ambalajda öne çýkarýlsa bile etkisi sýnýrlý olabilir.`
+        : ' Sondaki içerikler eser miktardadýr; ambalajdaki iddialar bu maddelere dayanýyorsa etkisi sýnýrlý olabilir.';
+    return `Etiketlerde içerikler çoktan aza sýralanýr. Gerçek baz ve etkin aktifler: ${top}. Eser miktar / pazarlama içerikleri: ${tail}.${tailNote}`;
 };
 
-/* ------------------------- Ã‡evrimdÄ±ÅŸÄ± Analiz ------------------------- */
+/* ------------------------- Cihaz Ýçi Önbellek ------------------------- */
+
+const getCachedScan = async (cacheId) => {
+    try {
+        const raw = await AsyncStorage.getItem(SCAN_CACHE_KEY);
+        if (!raw) return null;
+        const cache = JSON.parse(raw);
+        return cache[cacheId] || null;
+    } catch {
+        return null;
+    }
+};
+
+const setCachedScan = async (cacheId, result) => {
+    try {
+        const raw = await AsyncStorage.getItem(SCAN_CACHE_KEY);
+        const cache = raw ? JSON.parse(raw) : {};
+        const keys = Object.keys(cache);
+        if (keys.length >= 30) delete cache[keys[0]];
+        cache[cacheId] = result;
+        await AsyncStorage.setItem(SCAN_CACHE_KEY, JSON.stringify(cache));
+    } catch {
+        // Önbellek hatasý ana akýþý bozmaz
+    }
+};
+
+/* ------------------------- Çevrimdýþý Analiz ------------------------- */
 
 const analyzeOffline = (text) => {
-  const names = parseIngredients(text);
-  const items = names.map((name) => {
-    const hit = findInDb(name);
-    if (!hit) {
-      return {
-        name,
-        role: 'SÃ¶zlÃ¼kte bulunamadÄ±',
-        comedogenic: 0,
-        safety: 1,
-        fungalSafe: true,
-        warning: null,
-      };
-    }
-    return toItemFromDb(name, hit);
-  });
+    const names = parseIngredients(text);
+    const items = names.map((name) => {
+        const hit = findInDb(name);
+        if (!hit) {
+            return {
+                name,
+                role: 'Sözlükte bulunamadý',
+                comedogenic: 0,
+                safety: 1,
+                fungalSafe: true,
+                warning: null,
+            };
+        }
+        return toItemFromDb(name, hit);
+    });
 
-  const overallStatus = computeStatus(items);
-  const flagged = items.filter((i) => i.warning).map((i) => i.name);
-  const known = items.filter((i) => i.role !== 'SÃ¶zlÃ¼kte bulunamadÄ±').length;
-  const summary = `${items.length} iÃ§erikten ${known} tanesi yerel sÃ¶zlÃ¼kte bulundu. ${
-    flagged.length
-      ? `Dikkat edilmesi gerekenler: ${flagged.slice(0, 5).join(', ')}.`
-      : 'SÃ¶zlÃ¼kte riskli bir iÃ§erik tespit edilmedi.'
-  }`;
+    const overallStatus = computeStatus(items);
+    const flagged = items.filter((i) => i.warning).map((i) => i.name);
+    const known = items.filter((i) => i.role !== 'Sözlükte bulunamadý').length;
+    const summary = `${items.length} içerikten ${known} tanesi yerel sözlükte bulundu. ${flagged.length
+            ? `Dikkat edilmesi gerekenler: ${flagged.slice(0, 5).join(', ')}.`
+            : 'Sözlükte riskli bir içerik tespit edilmedi.'
+        }`;
 
-  return { overallStatus, summary, marketingTrap: buildMarketingTrap(items), items, isOffline: true };
+    return { overallStatus, summary, marketingTrap: buildMarketingTrap(items), items, isOffline: true };
 };
 
-/* ----------------------- Gemini + Hibrit Analiz ----------------------- */
+/* ---------------- Çoklu Anahtar + Çoklu Model Motoru ---------------- */
 
-const FULL_IMAGE_PROMPT = `Sen bir kozmetik iÃ§erik (INCI) analiz uzmanÄ±sÄ±n. Verilen Ã¼rÃ¼n etiketindeki tÃ¼m iÃ§erikleri sÄ±rasÄ±yla analiz et.
-SADECE saf JSON dÃ¶ndÃ¼r; markdown, kod bloÄŸu veya ek aÃ§Ä±klama ekleme. Åžu JSON formatÄ±nda, TÃ¼rkÃ§e yanÄ±t ver:
-{
-  "overallStatus": "GÃ¼venli" | "Dikkatli KullanÄ±lmalÄ±" | "YÃ¼ksek Risk",
-  "summary": "2 cÃ¼mlelik net TÃ¼rkÃ§e Ã¶zet",
-  "marketingTrap": "Ä°Ã§erikler Ã§oktan aza sÄ±ralanÄ±r. Ä°lk 5 maddeyi (GerÃ§ek Baz ve Etkin Aktifler) son sÄ±radaki maddelerle (Eser Miktar / Pazarlama Ä°Ã§erikleri) karÅŸÄ±laÅŸtÄ±ran TÃ¼rkÃ§e yorum",
-  "items": [{ "name": string, "role": "kÄ±sa rol", "comedogenic": 0-5 tam sayÄ±, "safety": 1-10 tam sayÄ± (10 en riskli), "fungalSafe": boolean, "warning": "kÄ±sa uyarÄ± veya null" }]
-}
-Listedeki sÄ±rayÄ± koru.`;
+const TEXT_MODELS = [
+    'models/gemini-3-flash-preview',
+    'models/gemini-3.5-flash-lite',
+    'models/gemini-3.5-flash',
+    'models/gemini-3.7-flash',
+    'models/gemma-4-31b-it',
+    'models/gemma-4-26b-a4b-it',
+];
+
+const VISION_MODELS = [
+    'models/gemini-3-flash-preview',
+    'models/gemini-3.5-flash-lite',
+    'models/gemini-3.5-flash',
+    'models/gemini-3.7-flash',
+];
+
+let keyRoundRobin = 0;
+
+const extractJsonObject = (rawText) => {
+    const cleaned = String(rawText ?? '').replace(/```json|```/g, '').trim();
+    const match = cleaned.match(/\{[\s\S]*\}/);
+    return JSON.parse(match ? match[0] : cleaned);
+};
+
+const callGeminiJson = async (parts, isVision = false) => {
+    const keys = getApiKeys();
+    if (keys.length === 0) throw new Error('API anahtarý bulunamadý');
+
+    const models = isVision ? VISION_MODELS : TEXT_MODELS;
+    const startIdx = keyRoundRobin % keys.length;
+    keyRoundRobin += 1;
+
+    const orderedKeys = [...keys.slice(startIdx), ...keys.slice(0, startIdx)];
+    const requestBody = JSON.stringify({
+        contents: [{ role: 'user', parts }],
+        generationConfig: { temperature: 0.2 },
+    });
+
+    for (const model of models) {
+        for (let kIdx = 0; kIdx < orderedKeys.length; kIdx += 1) {
+            const apiKey = orderedKeys[kIdx];
+            const url =
+                'https' + '://generativelanguage.googleapis.com/v1beta/' +
+                model +
+                ':generateContent?key=' +
+                encodeURIComponent(apiKey);
+
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 30000);
+            try {
+                const response = await fetch(url, {
+                    method: 'POST',
+                    signal: controller.signal,
+                    headers: { 'Content-Type': 'application/json' },
+                    body: requestBody,
+                });
+                if (!response.ok) {
+                    console.log(`Tarayýcý geçiþ (${model} | Anahtar #${kIdx + 1}): HTTP ${response.status}`);
+                    continue;
+                }
+                const data = await response.json();
+                const out = data?.candidates?.[0]?.content?.parts?.map((p) => p.text).join('') ?? '';
+                return extractJsonObject(out);
+            } catch (e) {
+                console.log(`Tarayýcý geçiþ (${model} | Anahtar #${kIdx + 1}): ${e?.message}`);
+            } finally {
+                clearTimeout(timer);
+            }
+        }
+    }
+
+    throw new Error('Tüm anahtar ve model havuzu tükendi');
+};
 
 const clamp = (v, min, max, fallback) => {
-  const n = Number(v);
-  return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : fallback;
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : fallback;
 };
 
 const normalizeItem = (i, fallbackName = '?') => ({
-  name: String(i?.name ?? fallbackName),
-  role: String(i?.role ?? 'Kozmetik BileÅŸen'),
-  comedogenic: clamp(i?.comedogenic, 0, 5, 0),
-  safety: clamp(i?.safety, 1, 10, 1),
-  fungalSafe: i?.fungalSafe !== false,
-  warning: i?.warning ? String(i.warning) : null,
+    name: String(i?.name ?? fallbackName),
+    role: String(i?.role ?? 'Kozmetik Bileþen'),
+    comedogenic: clamp(i?.comedogenic, 0, 5, 0),
+    safety: clamp(i?.safety, 1, 10, 1),
+    fungalSafe: i?.fungalSafe !== false,
+    warning: i?.warning ? String(i.warning) : null,
 });
 
-const MODELS = [
-  'models/gemini-3-flash-preview',
-];
-
-const callGeminiJson = async (parts) => {
-  const apiKey = (process.env.EXPO_PUBLIC_GEMINI_API_KEY || '').trim();
-  const requestBody = JSON.stringify({
-    contents: [{ role: 'user', parts }],
-    generationConfig: { temperature: 0.2 },
-  });
-
-  for (const model of MODELS) {
-    console.log('Denenen model:', model);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 45000);
-    try {
-      const response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/${model}:generateContent?key=${apiKey}`,
-        {
-          method: 'POST',
-          signal: controller.signal,
-          headers: { 'Content-Type': 'application/json' },
-          body: requestBody,
-        }
-      );
-      if (!response.ok) {
-        console.log('Hata:', model, response.status);
-        continue;
-      }
-      const data = await response.json();
-      const out = data?.candidates?.[0]?.content?.parts?.map((p) => p.text).join('') ?? '';
-      const cleaned = out.replace(/```json|```/g, '').trim();
-      return JSON.parse(cleaned);
-    } catch (e) {
-      console.log('Hata:', model, e?.message);
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
-  throw new Error('TÃ¼m Gemini modelleri baÅŸarÄ±sÄ±z oldu');
-};
+const FULL_IMAGE_PROMPT = `Sen bir kozmetik içerik (INCI) analiz uzmanýsýn. Verilen ürün etiketindeki tüm içerikleri sýrasýyla analiz et.
+SADECE saf JSON döndür; markdown, kod bloðu veya ek açýklama ekleme. Þu JSON formatýnda, Türkçe yanýt ver:
+{
+  "overallStatus": "Güvenli" | "Dikkatli Kullanýlmalý" | "Yüksek Risk",
+  "summary": "2 cümlelik net Türkçe özet",
+  "marketingTrap": "Ýçerikler çoktan aza sýralanýr. Ýlk 5 maddeyi (Gerçek Baz ve Etkin Aktifler) son sýradaki maddelerle (Eser Miktar / Pazarlama Ýçerikleri) karþýlaþtýran Türkçe yorum",
+  "items": [{ "name": string, "role": "kýsa rol", "comedogenic": 0-5 tam sayý, "safety": 1-10 tam sayý (10 en riskli), "fungalSafe": boolean, "warning": "kýsa uyarý veya null" }]
+}
+Listedeki sýrayý koru.`;
 
 const analyzeHybridText = async (cleanText) => {
-  const names = parseIngredients(cleanText);
-  if (names.length === 0) throw new Error('BoÅŸ iÃ§erik listesi');
+    const names = parseIngredients(cleanText);
+    if (names.length === 0) throw new Error('Boþ içerik listesi');
 
-  const mergedItems = new Array(names.length);
-  const unknowns = [];
-
-  names.forEach((name, idx) => {
-    const hit = findInDb(name);
-    if (hit) {
-      mergedItems[idx] = toItemFromDb(name, hit);
-    } else {
-      unknowns.push({ idx, name });
+    const cacheId = names.map(normalizeKey).join('|');
+    const cached = await getCachedScan(cacheId);
+    if (cached) {
+        console.log('Tarayýcý: Önbellekten 0 ms sürede getirildi.');
+        return { ...cached, isOffline: false };
     }
-  });
 
-  console.log(
-    `Hibrit Analiz: ${names.length} maddeden ${names.length - unknowns.length} tanesi yerel sÃ¶zlÃ¼kten anÄ±nda alÄ±ndÄ±, ${unknowns.length} tanesi Gemini'ye soruluyor.`
-  );
+    const mergedItems = new Array(names.length);
+    const unknowns = [];
 
-  const unknownNamesList = unknowns.map((u) => u.name);
+    names.forEach((name, idx) => {
+        const hit = findInDb(name);
+        if (hit) {
+            mergedItems[idx] = toItemFromDb(name, hit);
+        } else {
+            unknowns.push({ idx, name });
+        }
+    });
 
-  const hybridPrompt = `Sen bir kozmetik iÃ§erik (INCI) analiz uzmanÄ±sÄ±n.
-AÅŸaÄŸÄ±da bir Ã¼rÃ¼nÃ¼n TAM iÃ§erik listesi (Ã§oktan aza doÄŸru) verilmiÅŸtir.
-SADECE saf JSON dÃ¶ndÃ¼r; markdown veya ek aÃ§Ä±klama yazma.
+    const unknownNamesList = unknowns.map((u) => u.name);
 
-TAM LÄ°STE (Ã–zet ve Pazarlama TuzaÄŸÄ± yorumu iÃ§in tÃ¼m sÄ±rayÄ± dikkate al):
+    const hybridPrompt = `Sen bir kozmetik içerik (INCI) analiz uzmanýsýn.
+Aþaðýda bir ürünün TAM içerik listesi (çoktan aza doðru) verilmiþtir.
+SADECE saf JSON döndür; markdown veya ek açýklama yazma.
+
+TAM LÝSTE (Özet ve Pazarlama Tuzaðý yorumu için tüm sýrayý dikkate al):
 ${names.join(', ')}
 
-${
-  unknownNamesList.length > 0
-    ? `DETAYLI PUANLANACAK BÄ°LÄ°NMEYEN MADDELER (SADECE bu listedekileri "unknownItems" dizisine ekle, diÄŸerlerini yazma):
+${unknownNamesList.length > 0
+            ? `DETAYLI PUANLANACAK BÝLÝNMEYEN MADDELER (SADECE bu listedekileri "unknownItems" dizisine ekle, diðerlerini yazma):
 ${unknownNamesList.join(', ')}`
-    : 'Bilinmeyen madde yok; "unknownItems" dizisini boÅŸ [] dÃ¶ndÃ¼r.'
-}
+            : 'Bilinmeyen madde yok; "unknownItems" dizisini boþ [] döndür.'
+        }
 
-Ä°stenen JSON formatÄ± (TÃ¼rkÃ§e):
+Ýstenen JSON formatý (Türkçe):
 {
-  "overallStatus": "GÃ¼venli" | "Dikkatli KullanÄ±lmalÄ±" | "YÃ¼ksek Risk",
-  "summary": "2 cÃ¼mlelik net TÃ¼rkÃ§e Ã¶zet",
-  "marketingTrap": "Ä°Ã§erikler Ã§oktan aza sÄ±ralanÄ±r. Ä°lk 5 madde (GerÃ§ek Baz ve Etkin Aktifler) ile son sÄ±radaki maddeleri (Eser Miktar / Pazarlama Ä°Ã§erikleri) karÅŸÄ±laÅŸtÄ±ran keskin TÃ¼rkÃ§e yorum",
-  "unknownItems": [{ "name": "orijinal madde adÄ±", "role": "kÄ±sa rol", "comedogenic": 0-5, "safety": 1-10 (10 en riskli), "fungalSafe": boolean, "warning": "kÄ±sa uyarÄ± veya null" }]
+  "overallStatus": "Güvenli" | "Dikkatli Kullanýlmalý" | "Yüksek Risk",
+  "summary": "2 cümlelik net Türkçe özet",
+  "marketingTrap": "Ýçerikler çoktan aza sýralanýr. Ýlk 5 madde (Gerçek Baz ve Etkin Aktifler) ile son sýradaki maddeleri (Eser Miktar / Pazarlama Ýçerikleri) karþýlaþtýran keskin Türkçe yorum",
+  "unknownItems": [{ "name": "orijinal madde adý", "role": "kýsa rol", "comedogenic": 0-5, "safety": 1-10 (10 en riskli), "fungalSafe": boolean, "warning": "kýsa uyarý veya null" }]
 }`;
 
-  const raw = await callGeminiJson([{ text: hybridPrompt }]);
-  const aiItems = Array.isArray(raw?.unknownItems) ? raw.unknownItems : [];
+    const raw = await callGeminiJson([{ text: hybridPrompt }], false);
+    const aiItems = Array.isArray(raw?.unknownItems) ? raw.unknownItems : [];
 
-  // Gelen AI sonuÃ§larÄ±nÄ± isimle haritala
-  const aiMap = new Map();
-  aiItems.forEach((item) => {
-    if (item?.name) aiMap.set(normalizeKey(item.name), item);
-  });
+    const aiMap = new Map();
+    aiItems.forEach((item) => {
+        if (item?.name) aiMap.set(normalizeKey(item.name), item);
+    });
 
-  // Bilinmeyen maddeleri etiket sÄ±rasÄ±ndaki orijinal yuvalarÄ±na yerleÅŸtir
-  unknowns.forEach((u, i) => {
-    const matched = aiMap.get(normalizeKey(u.name)) || aiItems[i];
-    mergedItems[u.idx] = matched
-      ? normalizeItem({ ...matched, name: u.name }, u.name)
-      : {
-          name: u.name,
-          role: 'Kozmetik BileÅŸen',
-          comedogenic: 0,
-          safety: 1,
-          fungalSafe: true,
-          warning: null,
-        };
-  });
+    unknowns.forEach((u, i) => {
+        const matched = aiMap.get(normalizeKey(u.name)) || aiItems[i];
+        mergedItems[u.idx] = matched
+            ? normalizeItem({ ...matched, name: u.name }, u.name)
+            : {
+                name: u.name,
+                role: 'Kozmetik Bileþen',
+                comedogenic: 0,
+                safety: 1,
+                fungalSafe: true,
+                warning: null,
+            };
+    });
 
-  return {
-    overallStatus: STATUSES.includes(raw?.overallStatus) ? raw.overallStatus : computeStatus(mergedItems),
-    summary: String(raw?.summary ?? ''),
-    marketingTrap: String(raw?.marketingTrap ?? buildMarketingTrap(mergedItems)),
-    items: mergedItems,
-    isOffline: false,
-  };
+    const finalResult = {
+        overallStatus: STATUSES.includes(raw?.overallStatus) ? raw.overallStatus : computeStatus(mergedItems),
+        summary: String(raw?.summary ?? ''),
+        marketingTrap: String(raw?.marketingTrap ?? buildMarketingTrap(mergedItems)),
+        items: mergedItems,
+        isOffline: false,
+    };
+
+    await setCachedScan(cacheId, finalResult);
+    return finalResult;
 };
 
 const analyzeImageWithGemini = async ({ base64, text }) => {
-  const parts = [{ text: FULL_IMAGE_PROMPT }];
-  parts.push({ inlineData: { mimeType: 'image/jpeg', data: base64 } });
-  if (text) parts.push({ text: `Ek metin:\n${text}` });
+    const parts = [{ text: FULL_IMAGE_PROMPT }];
+    parts.push({ inlineData: { mimeType: 'image/jpeg', data: base64 } });
+    if (text) parts.push({ text: `Ek metin:\n${text}` });
 
-  const raw = await callGeminiJson(parts);
-  const items = (Array.isArray(raw?.items) ? raw.items : []).map((i) => normalizeItem(i));
-  if (items.length === 0) throw new Error('BoÅŸ sonuÃ§');
+    const raw = await callGeminiJson(parts, true);
+    const items = (Array.isArray(raw?.items) ? raw.items : []).map((i) => normalizeItem(i));
+    if (items.length === 0) throw new Error('Boþ sonuç');
 
-  return {
-    overallStatus: STATUSES.includes(raw?.overallStatus) ? raw.overallStatus : computeStatus(items),
-    summary: String(raw?.summary ?? ''),
-    marketingTrap: String(raw?.marketingTrap ?? buildMarketingTrap(items)),
-    items,
-    isOffline: false,
-  };
+    return {
+        overallStatus: STATUSES.includes(raw?.overallStatus) ? raw.overallStatus : computeStatus(items),
+        summary: String(raw?.summary ?? ''),
+        marketingTrap: String(raw?.marketingTrap ?? buildMarketingTrap(items)),
+        items,
+        isOffline: false,
+    };
 };
 
-/**
- * Ä°Ã§erik analizi. { base64?, text? } alÄ±r.
- * Metin varsa Hibrit (Yerel SÃ¶zlÃ¼k + Gemini), gÃ¶rsel varsa Gemini Vision Ã§alÄ±ÅŸÄ±r.
- * Anahtar yoksa ya da aÄŸ/API hatasÄ± olursa metin varsa Ã§evrimdÄ±ÅŸÄ± analize dÃ¼ÅŸer.
- */
 export const analyzeIngredients = async ({ base64, text } = {}) => {
-  const cleanText = (text ?? '').trim();
-  if (!base64 && !cleanText) {
-    const err = new Error('EMPTY_INPUT');
-    err.code = 'EMPTY_INPUT';
-    throw err;
-  }
-
-  if (hasApiKey()) {
-    try {
-      if (base64) {
-        return await analyzeImageWithGemini({ base64, text: cleanText });
-      }
-      return await analyzeHybridText(cleanText);
-    } catch (e) {
-      console.warn('Gemini analizi baÅŸarÄ±sÄ±z, Ã§evrimdÄ±ÅŸÄ± moda geÃ§iliyor:', e?.message);
+    const cleanText = (text ?? '').trim();
+    if (!base64 && !cleanText) {
+        const err = new Error('EMPTY_INPUT');
+        err.code = 'EMPTY_INPUT';
+        throw err;
     }
-  }
 
-  if (cleanText) return analyzeOffline(cleanText);
+    if (hasApiKey()) {
+        try {
+            if (base64) {
+                return await analyzeImageWithGemini({ base64, text: cleanText });
+            }
+            return await analyzeHybridText(cleanText);
+        } catch (e) {
+            console.warn('Gemini analizi baþarýsýz, çevrimdýþý moda geçiliyor:', e?.message);
+        }
+    }
 
-  const err = new Error('IMAGE_OFFLINE');
-  err.code = 'IMAGE_OFFLINE';
-  throw err;
+    if (cleanText) return analyzeOffline(cleanText);
+
+    const err = new Error('IMAGE_OFFLINE');
+    err.code = 'IMAGE_OFFLINE';
+    throw err;
 };

@@ -1,42 +1,521 @@
-import React from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import React, {
+    useCallback,
+    useEffect,
+    useLayoutEffect,
+    useRef,
+    useState,
+} from 'react';
+import {
+    View,
+    Text,
+    TextInput,
+    FlatList,
+    TouchableOpacity,
+    Alert,
+    KeyboardAvoidingView,
+    Keyboard,
+    Modal,
+    Animated,
+    Dimensions,
+    Platform,
+    StyleSheet,
+} from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Ionicons } from '@expo/vector-icons';
 import { COLORS } from '../theme';
+import { askAssistant } from '../services/assistantService';
 
-export default function AssistantScreen() {
-  return (
-    <View style={styles.container}>
-      <View style={styles.card}>
-        <Text style={styles.title}>Cilt Bakımı Asistanı</Text>
-        <Text style={styles.subtitle}>
-          Cilt tipine ve aktif içerik çakışmalarına özel yapay zekâ danışmanın burada olacak.
-        </Text>
-      </View>
-    </View>
-  );
+const STORAGE_KEY = '@skincycle_chat_sessions';
+const DRAWER_WIDTH = Dimensions.get('window').width;
+
+const QUICK_QUESTIONS = [
+    'BHA ve Retinol aynı gece kullanılır mı?',
+    'Cilt bariyerim hassaslaştı, ne yapmalıyım?',
+    'Komedojenik içerik ne anlama geliyor?',
+];
+
+function Bubble({ message }) {
+    const isUser = message.role === 'user';
+    return (
+        <View style={[styles.row, isUser ? styles.rowUser : styles.rowAssistant]}>
+            <View
+                style={[
+                    styles.bubble,
+                    isUser ? styles.bubbleUser : styles.bubbleAssistant,
+                    message.isError && styles.bubbleError,
+                ]}
+            >
+                <Text style={[styles.bubbleText, isUser && styles.bubbleTextUser]}>{message.text}</Text>
+            </View>
+        </View>
+    );
+}
+
+export default function AssistantScreen({ navigation }) {
+    const insets = useSafeAreaInsets();
+    const [sessions, setSessions] = useState([]);
+    const [activeId, setActiveId] = useState(null);
+    const [input, setInput] = useState('');
+    const [loadingId, setLoadingId] = useState(null);
+    const [loaded, setLoaded] = useState(false);
+    const [keyboardPad, setKeyboardPad] = useState(0);
+    const [drawerVisible, setDrawerVisible] = useState(false);
+    const listRef = useRef(null);
+    const slide = useRef(new Animated.Value(-DRAWER_WIDTH)).current;
+    const touchRef = useRef({ startX: 0, startY: 0, lastDx: 0, swiping: false });
+
+    const activeSession = sessions.find((s) => s.id === activeId);
+    const messages = activeSession?.messages ?? [];
+    const loading = loadingId !== null && loadingId === (activeId ?? 'draft');
+
+    /* ----------------------------- Kalıcılık ----------------------------- */
+    useEffect(() => {
+        (async () => {
+            try {
+                const json = await AsyncStorage.getItem(STORAGE_KEY);
+                if (json) {
+                    const list = JSON.parse(json);
+                    setSessions(list);
+                    if (list.length) {
+                        setActiveId([...list].sort((a, b) => b.updatedAt - a.updatedAt)[0].id);
+                    }
+                }
+            } catch (e) {
+                console.warn('Sohbet geçmişi okunamadı:', e);
+            } finally {
+                setLoaded(true);
+            }
+        })();
+    }, []);
+
+    useEffect(() => {
+        if (!loaded) return;
+        AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(sessions)).catch((e) =>
+            console.warn('Sohbet geçmişi kaydedilemedi:', e)
+        );
+    }, [sessions, loaded]);
+
+    /* ------------------------------ Klavye ------------------------------ */
+    const scrollToEnd = useCallback((animated = true) => {
+        setTimeout(() => listRef.current?.scrollToEnd({ animated }), 100);
+    }, []);
+
+    useEffect(() => {
+        const showEvt = Platform.OS === 'android' ? 'keyboardDidShow' : 'keyboardWillShow';
+        const showSub = Keyboard.addListener(showEvt, (e) => {
+            if (Platform.OS === 'android') {
+                setKeyboardPad(Math.max(0, e.endCoordinates.height - 60));
+            }
+            scrollToEnd();
+        });
+        const hideSub = Keyboard.addListener('keyboardDidHide', () => {
+            if (Platform.OS === 'android') setKeyboardPad(0);
+        });
+        return () => {
+            showSub.remove();
+            hideSub.remove();
+        };
+    }, [scrollToEnd]);
+
+    /* ------------------------------ Çekmece ------------------------------ */
+    const openDrawer = useCallback(() => {
+        Keyboard.dismiss();
+        slide.setValue(-DRAWER_WIDTH);
+        setDrawerVisible(true);
+        requestAnimationFrame(() => {
+            Animated.timing(slide, {
+                toValue: 0,
+                duration: 240,
+                useNativeDriver: true,
+            }).start();
+        });
+    }, [slide]);
+
+    const closeDrawer = useCallback(() => {
+        Animated.timing(slide, {
+            toValue: -DRAWER_WIDTH,
+            duration: 200,
+            useNativeDriver: true,
+        }).start(() => {
+            setDrawerVisible(false);
+        });
+    }, [slide]);
+
+    const handleTouchStart = (e) => {
+        touchRef.current = {
+            startX: e.nativeEvent.pageX,
+            startY: e.nativeEvent.pageY,
+            lastDx: 0,
+            swiping: false,
+        };
+    };
+
+    const handleTouchMove = (e) => {
+        const dx = e.nativeEvent.pageX - touchRef.current.startX;
+        const dy = e.nativeEvent.pageY - touchRef.current.startY;
+
+        if (!touchRef.current.swiping && dx < -15 && Math.abs(dx) > Math.abs(dy)) {
+            touchRef.current.swiping = true;
+        }
+
+        if (touchRef.current.swiping) {
+            touchRef.current.lastDx = dx;
+            slide.setValue(Math.min(0, Math.max(-DRAWER_WIDTH, dx)));
+        }
+    };
+
+    const handleTouchEnd = () => {
+        if (!touchRef.current.swiping) return;
+        const finalDx = touchRef.current.lastDx;
+        touchRef.current.swiping = false;
+
+        if (finalDx < -60) {
+            closeDrawer();
+        } else {
+            Animated.spring(slide, {
+                toValue: 0,
+                useNativeDriver: true,
+            }).start();
+        }
+    };
+
+    const startNewChat = useCallback(() => {
+        setActiveId(null);
+        setInput('');
+    }, []);
+
+    const selectSession = (id) => {
+        setActiveId(id);
+        closeDrawer();
+        scrollToEnd(false);
+    };
+
+    const deleteSession = (id) => {
+        Alert.alert('Sohbeti Sil', 'Bu sohbeti silmek istediğinize emin misiniz?', [
+            { text: 'İptal', style: 'cancel' },
+            {
+                text: 'Sil',
+                style: 'destructive',
+                onPress: () => {
+                    setSessions((prev) => prev.filter((s) => s.id !== id));
+                    setActiveId((cur) => (cur === id ? null : cur));
+                },
+            },
+        ]);
+    };
+
+    /* ------------------------------ Başlık ------------------------------ */
+    useLayoutEffect(() => {
+        navigation?.setOptions({
+            headerLeft: () => (
+                <TouchableOpacity onPress={openDrawer} style={styles.headerBtn} hitSlop={8}>
+                    <Ionicons name="menu-outline" size={26} color={COLORS.text} />
+                </TouchableOpacity>
+            ),
+            headerRight: () => (
+                <TouchableOpacity onPress={startNewChat} style={styles.headerBtn} hitSlop={8}>
+                    <Ionicons name="create-outline" size={24} color={COLORS.primary} />
+                </TouchableOpacity>
+            ),
+        });
+    }, [navigation, openDrawer, startNewChat]);
+
+    /* ------------------------------ Gönderme ------------------------------ */
+    const send = async (rawText) => {
+        const text = (rawText ?? input).trim();
+        if (!text || loading) return;
+
+        const now = Date.now();
+        const userMsg = { id: `u${now}`, role: 'user', text };
+        const sessionId = activeId ?? `s${now}`;
+        const next = [...messages, userMsg];
+
+        if (activeId === null) {
+            setSessions((prev) => [
+                ...prev,
+                { id: sessionId, title: text.slice(0, 32), updatedAt: now, messages: next },
+            ]);
+            setActiveId(sessionId);
+        } else {
+            setSessions((prev) =>
+                prev.map((s) => (s.id === sessionId ? { ...s, updatedAt: now, messages: next } : s))
+            );
+        }
+        setInput('');
+        setLoadingId(sessionId);
+        scrollToEnd();
+
+        const reply = await askAssistant(next);
+        const botMsg = {
+            id: `a${Date.now()}`,
+            role: 'assistant',
+            text: reply.text,
+            isError: reply.isError,
+        };
+        setSessions((prev) =>
+            prev.map((s) =>
+                s.id === sessionId
+                    ? { ...s, updatedAt: Date.now(), messages: [...s.messages, botMsg] }
+                    : s
+            )
+        );
+        setLoadingId(null);
+    };
+
+    const sortedSessions = [...sessions].sort((a, b) => b.updatedAt - a.updatedAt);
+    const Wrapper = Platform.OS === 'ios' ? KeyboardAvoidingView : View;
+    const wrapperProps =
+        Platform.OS === 'ios'
+            ? { behavior: 'padding', keyboardVerticalOffset: 90 }
+            : {};
+
+    return (
+        <Wrapper
+            style={[styles.container, Platform.OS === 'android' && { paddingBottom: keyboardPad }]}
+            {...wrapperProps}
+        >
+            {messages.length === 0 ? (
+                <View style={styles.empty}>
+                    <Ionicons name="sparkles-outline" size={40} color={COLORS.primary} />
+                    <Text style={styles.emptyTitle}>Merhaba! Ben Cilt Asistanın 👋</Text>
+                    <Text style={styles.emptyDesc}>
+                        Cilt bakımı, içerik uyumu ve rutin planlama hakkında soru sorabilirsin.
+                    </Text>
+                    {QUICK_QUESTIONS.map((q) => (
+                        <TouchableOpacity key={q} style={styles.chip} onPress={() => send(q)}>
+                            <Text style={styles.chipText}>{q}</Text>
+                        </TouchableOpacity>
+                    ))}
+                    {loading && <Text style={styles.typingStandalone}>Yazıyor...</Text>}
+                </View>
+            ) : (
+                <FlatList
+                    ref={listRef}
+                    data={messages}
+                    keyExtractor={(m) => m.id}
+                    renderItem={({ item }) => <Bubble message={item} />}
+                    contentContainerStyle={styles.list}
+                    keyboardShouldPersistTaps="handled"
+                    onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: true })}
+                    ListFooterComponent={
+                        loading ? (
+                            <View style={[styles.row, styles.rowAssistant]}>
+                                <View style={[styles.bubble, styles.bubbleAssistant]}>
+                                    <Text style={styles.typing}>Yazıyor...</Text>
+                                </View>
+                            </View>
+                        ) : null
+                    }
+                />
+            )}
+
+            <View style={styles.inputBar}>
+                <TextInput
+                    style={styles.input}
+                    placeholder="Cilt bakımıyla ilgili bir soru sor..."
+                    placeholderTextColor={COLORS.textSecondary}
+                    value={input}
+                    onChangeText={setInput}
+                    onFocus={() => scrollToEnd()}
+                    multiline
+                    maxLength={500}
+                />
+                <TouchableOpacity
+                    style={[styles.sendBtn, (!input.trim() || loading) && styles.sendBtnOff]}
+                    onPress={() => send()}
+                    disabled={!input.trim() || loading}
+                >
+                    <Ionicons name="send" size={18} color="#FFFFFF" />
+                </TouchableOpacity>
+            </View>
+
+            <Modal
+                visible={drawerVisible}
+                transparent
+                animationType="none"
+                statusBarTranslucent
+                onRequestClose={closeDrawer}
+            >
+                <View
+                    style={styles.modalRoot}
+                    collapsable={false}
+                    onTouchStart={handleTouchStart}
+                    onTouchMove={handleTouchMove}
+                    onTouchEnd={handleTouchEnd}
+                    onTouchCancel={handleTouchEnd}
+                >
+                    <Animated.View
+                        style={[
+                            styles.drawer,
+                            {
+                                width: DRAWER_WIDTH,
+                                paddingTop: insets.top + 16,
+                                paddingBottom: insets.bottom + 16,
+                                transform: [{ translateX: slide }],
+                            },
+                        ]}
+                    >
+                        <View style={styles.drawerHeader}>
+                            <Text style={styles.drawerTitle}>Sohbet Geçmişi</Text>
+                            <TouchableOpacity onPress={closeDrawer} hitSlop={10}>
+                                <Ionicons name="close" size={26} color={COLORS.textSecondary} />
+                            </TouchableOpacity>
+                        </View>
+
+                        <TouchableOpacity
+                            style={styles.newChatBtn}
+                            onPress={() => {
+                                startNewChat();
+                                closeDrawer();
+                            }}
+                        >
+                            <Text style={styles.newChatText}>+ Yeni Sohbet</Text>
+                        </TouchableOpacity>
+
+                        <FlatList
+                            data={sortedSessions}
+                            keyExtractor={(s) => s.id}
+                            ListEmptyComponent={
+                                <Text style={styles.drawerEmpty}>Henüz kayıtlı sohbet yok.</Text>
+                            }
+                            renderItem={({ item }) => {
+                                const active = item.id === activeId;
+                                return (
+                                    <TouchableOpacity
+                                        style={[styles.sessionRow, active && styles.sessionRowActive]}
+                                        onPress={() => selectSession(item.id)}
+                                    >
+                                        <Text
+                                            style={[styles.sessionTitle, active && styles.sessionTitleActive]}
+                                            numberOfLines={1}
+                                        >
+                                            {item.title}
+                                        </Text>
+                                        <TouchableOpacity onPress={() => deleteSession(item.id)} hitSlop={8}>
+                                            <Ionicons name="trash-outline" size={18} color={COLORS.danger} />
+                                        </TouchableOpacity>
+                                    </TouchableOpacity>
+                                );
+                            }}
+                        />
+                    </Animated.View>
+                </View>
+            </Modal>
+        </Wrapper>
+    );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: COLORS.background,
-    padding: 16,
-  },
-  card: {
-    backgroundColor: COLORS.surface,
-    padding: 20,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-  title: {
-    fontSize: 18,
-    fontWeight: '700',
-    color: COLORS.text,
-    marginBottom: 6,
-  },
-  subtitle: {
-    fontSize: 14,
-    color: COLORS.textSecondary,
-    lineHeight: 20,
-  },
+    container: { flex: 1, backgroundColor: COLORS.background },
+    headerBtn: { paddingHorizontal: 14 },
+    empty: { flex: 1, padding: 24, alignItems: 'center', justifyContent: 'center' },
+    emptyTitle: { fontSize: 18, fontWeight: '700', color: COLORS.text, marginTop: 12 },
+    emptyDesc: {
+        fontSize: 14,
+        color: COLORS.textSecondary,
+        textAlign: 'center',
+        marginTop: 6,
+        marginBottom: 20,
+        lineHeight: 20,
+    },
+    chip: {
+        alignSelf: 'stretch',
+        backgroundColor: COLORS.surface,
+        borderWidth: 1,
+        borderColor: COLORS.primary,
+        borderRadius: 16,
+        paddingVertical: 12,
+        paddingHorizontal: 16,
+        marginBottom: 10,
+    },
+    chipText: { color: COLORS.primary, fontWeight: '600', fontSize: 14, textAlign: 'center' },
+    list: { padding: 16 },
+    row: { flexDirection: 'row', marginBottom: 10 },
+    rowUser: { justifyContent: 'flex-end' },
+    rowAssistant: { justifyContent: 'flex-start' },
+    bubble: { maxWidth: '82%', paddingVertical: 10, paddingHorizontal: 14, borderRadius: 18 },
+    bubbleUser: { backgroundColor: COLORS.primary, borderBottomRightRadius: 4 },
+    bubbleAssistant: {
+        backgroundColor: COLORS.surface,
+        borderWidth: 1,
+        borderColor: COLORS.border,
+        borderBottomLeftRadius: 4,
+    },
+    bubbleError: { backgroundColor: COLORS.dangerLight, borderColor: COLORS.danger },
+    bubbleText: { fontSize: 15, lineHeight: 21, color: COLORS.text },
+    bubbleTextUser: { color: '#FFFFFF' },
+    typing: { fontSize: 14, color: COLORS.textSecondary, fontStyle: 'italic' },
+    typingStandalone: {
+        marginTop: 8,
+        fontSize: 14,
+        color: COLORS.textSecondary,
+        fontStyle: 'italic',
+    },
+    inputBar: {
+        flexDirection: 'row',
+        alignItems: 'flex-end',
+        padding: 12,
+        backgroundColor: COLORS.surface,
+        borderTopWidth: 1,
+        borderTopColor: COLORS.border,
+    },
+    input: {
+        flex: 1,
+        maxHeight: 110,
+        backgroundColor: COLORS.background,
+        borderWidth: 1,
+        borderColor: COLORS.border,
+        borderRadius: 20,
+        paddingHorizontal: 14,
+        paddingVertical: 10,
+        fontSize: 15,
+        color: COLORS.text,
+    },
+    sendBtn: {
+        width: 42,
+        height: 42,
+        borderRadius: 21,
+        marginLeft: 8,
+        backgroundColor: COLORS.primary,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    sendBtnOff: { backgroundColor: COLORS.border },
+    modalRoot: {
+        flex: 1,
+        backgroundColor: 'rgba(0, 0, 0, 0.01)',
+    },
+    drawer: {
+        flex: 1,
+        backgroundColor: COLORS.surface,
+        paddingHorizontal: 20,
+    },
+    drawerHeader: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        marginBottom: 14,
+    },
+    drawerTitle: { fontSize: 22, fontWeight: '700', color: COLORS.text },
+    newChatBtn: {
+        backgroundColor: COLORS.primary,
+        borderRadius: 14,
+        paddingVertical: 12,
+        alignItems: 'center',
+        marginBottom: 16,
+    },
+    newChatText: { color: '#FFFFFF', fontWeight: '700', fontSize: 15 },
+    drawerEmpty: { color: COLORS.textSecondary, textAlign: 'center', marginTop: 24 },
+    sessionRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        paddingVertical: 14,
+        paddingHorizontal: 14,
+        borderRadius: 12,
+        marginBottom: 6,
+    },
+    sessionRowActive: { backgroundColor: COLORS.primaryLight },
+    sessionTitle: { flex: 1, fontSize: 15, color: COLORS.text, marginRight: 10 },
+    sessionTitleActive: { color: COLORS.primary, fontWeight: '700' },
 });
