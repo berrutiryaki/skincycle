@@ -1,3 +1,14 @@
+import { getGroups, getRoutines, getSosMode } from './storageService';
+import {
+  ALL_DAYS,
+  formatTime,
+  getActiveById,
+  isLinkedStep,
+  normalizeRoutine,
+  stepDaysText,
+  syncGroupSteps,
+} from '../utils/routineUtils';
+
 const TIMEOUT_MS = 25000;
 const HISTORY_LIMIT = 8;
 
@@ -14,7 +25,39 @@ const SYSTEM_PROMPT = `Sen SkinCycle uygulamasının Cilt Asistanısın.
 Yalnızca cilt bakımı, kozmetik içerikler, aktif bileşen uyumu, cilt bariyeri ve rutin planlaması konularında yardımcı ol.
 Yanıtların kısa, net ve Türkçe olsun. Markdown biçimi (yıldız, başlık işareti) kullanma; gerekirse sade madde işareti olarak "-" kullan.
 Cilt bakımı dışındaki soruları (kodlama, matematik, siyaset, yemek tarifi, genel sohbet vb.) şu cümleyle nazikçe reddet: "Ben yalnızca cilt bakımı ve içerik uyumu konularında yardımcı olabiliyorum."
-Tıbbi teşhis koyma. Ciddi, kalıcı veya şiddetli cilt sorunlarında mutlaka bir dermatoloğa başvurmayı hatırlat.`;
+Tıbbi teşhis koyma. Ciddi, kalıcı veya şiddetli cilt sorunlarında mutlaka bir dermatoloğa başvurmayı hatırlat.
+
+RUTİN AKSİYONU KURALI:
+Kullanıcı açıkça bir rutin oluşturmanı, bir adım eklemeni veya mevcut sabah/akşam rutinini düzenlemeni isterse, önce normal kısa Türkçe yanıtını yaz; ardından yanıtının en sonuna YALNIZCA şu etiketler arasında geçerli bir JSON bloğu ekle:
+<<<ROUTINE_ACTION>>>
+{
+  "type": "set_group" | "add_standalone",
+  "groupId": "morning" | "evening",
+  "mode": "append" | "replace",
+  "summary": "Kısa Türkçe özet (örn: Akşam Rutinine 3 adım eklenecek)",
+  "steps": [{ "linkedId": "varsa BAĞLI_ID, yoksa null", "activeId": "bha|aha|retinoid|vitc|niacinamide|barrier|cleanser|spf veya null", "name": "Adım/Ürün Adı", "note": "Kısa kullanım talimatı veya boş", "days": [0,1,2,3,4,5,6] }]
+}
+<<<END_ACTION>>>
+Önemli kurallar:
+- Gün numaraları: 0=Pazartesi, 1=Salı, 2=Çarşamba, 3=Perşembe, 4=Cuma, 5=Cumartesi, 6=Pazar (her gün için [0,1,2,3,4,5,6]).
+- Mevcut bir rutine adım eklerken veya sırasını düzenlerken, önceden [BAĞLI_ID: ...] ile bağlı olan adımları normal adıma dönüştürme; JSON içindeki steps dizisinde mutlaka "linkedId": "..." alanıyla koru.
+- "note" alanına ASLA gün bilgisi ("Her gün", "Pzt, Sal" vb.) yazma; gerçek bir kullanım talimatı yoksa "note": "" bırak.
+- Kullanıcı sadece soru soruyor, bilgi istiyor veya mevcut rutinini yorumlatıyorsa bu bloğu KESİNLİKLE ekleme.`;
+
+const USAGE_NOTE_SYSTEM_PROMPT = `Sen SkinCycle uygulamasının cilt bakımı uzmanısın.
+Verilen kozmetik ürün veya aktif içerik için en fazla 1-2 kısa cümlelik pratik, net Türkçe kullanım uyarısı/notu yaz (örnek: "Kuru cilde ince tabaka sür, ardından nemlendirici uygula.").
+Başlık, madde işareti, tırnak işareti, emoji veya markdown kullanma; yalnızca doğrudan not metnini döndür.`;
+
+const VALID_ACTIVE_IDS = new Set([
+  'bha',
+  'aha',
+  'retinoid',
+  'vitc',
+  'niacinamide',
+  'barrier',
+  'cleanser',
+  'spf',
+]);
 
 let keyRoundRobin = 0;
 
@@ -42,7 +85,7 @@ const cleanText = (t) =>
     .replace(/^#{1,6}\s*/gm, '')
     .trim();
 
-const toContents = (messages, embedSystemInUser = false) => {
+const toContents = (messages, embedSystemInUser = false, systemPrompt = SYSTEM_PROMPT) => {
   const recent = messages
     .filter((m) => !m.isError && m.text)
     .slice(-HISTORY_LIMIT)
@@ -56,11 +99,216 @@ const toContents = (messages, embedSystemInUser = false) => {
   if (embedSystemInUser && recent.length > 0) {
     recent[0] = {
       role: 'user',
-      parts: [{ text: `${SYSTEM_PROMPT}\n\nKullanıcı sorusu: ${recent[0].parts[0].text}` }],
+      parts: [{ text: `${systemPrompt}\n\nKullanıcı sorusu: ${recent[0].parts[0].text}` }],
     };
   }
 
   return recent;
+};
+
+const DAY_ONLY_WORDS = new Set([
+  'her', 'gün', 'gun', 'hergün', 'hergun', 'günlük', 'gunluk',
+  'pzt', 'sal', 'çar', 'car', 'per', 'cum', 'cmt', 'paz',
+  'pazartesi', 'salı', 'sali', 'çarşamba', 'carsamba',
+  'perşembe', 'persembe', 'cuma', 'cumartesi', 'pazar',
+  've', 'ile', 'günler', 'gunler', 'günleri', 'gunleri',
+]);
+
+const isDayOnlyNote = (note) => {
+  const trimmed = String(note ?? '').trim();
+  if (!trimmed) return true;
+  const cleaned = trimmed
+    .toLocaleLowerCase('tr-TR')
+    .replace(/[,.;:/\-–—()\[\]]+/g, ' ')
+    .trim();
+  if (!cleaned) return true;
+  return cleaned.split(/\s+/).every((t) => DAY_ONLY_WORDS.has(t));
+};
+
+const sanitizeNote = (note) => {
+  const trimmed = String(note ?? '').trim();
+  return isDayOnlyNote(trimmed) ? '' : trimmed;
+};
+
+const buildRoutineContext = async () => {
+  try {
+    const [groups, rawRoutines, sosActive] = await Promise.all([
+      getGroups(),
+      getRoutines(),
+      getSosMode(),
+    ]);
+    const routines = rawRoutines.map(normalizeRoutine);
+    const byId = new Map(routines.map((r) => [r.id, r]));
+
+    const formatGroup = (group) => {
+      const steps = syncGroupSteps(group, routines);
+      const time = formatTime(group.hour, group.minute);
+      const state = group.enabled ? 'açık' : 'kapalı';
+      if (steps.length === 0) return `${group.name} (${time}, ${state}): Henüz adım yok.`;
+      const list = steps
+        .map((s, idx) => {
+          if (isLinkedStep(s)) {
+            const r = byId.get(s.routineId);
+            if (!r) return null;
+            return `${idx + 1}. ${r.productName} [BAĞLI_ID: ${r.id}, günler: ${stepDaysText(r)}${
+              r.activeId ? `, aktif: ${r.activeId}` : ''
+            }${r.note ? `, not: ${r.note}` : ''}]`;
+          }
+          return `${idx + 1}. ${s.name}${s.activeId ? ` [aktif: ${s.activeId}]` : ''} (günler: ${stepDaysText(s)}${s.note ? `, not: ${s.note}` : ''})`;
+        })
+        .filter(Boolean)
+        .join('; ');
+      return `${group.name} (${time}, ${state}): ${list}`;
+    };
+
+    const standalone = routines.filter((r) => r.location === 'standalone');
+    const standaloneText =
+      standalone.length === 0
+        ? 'Yok.'
+        : standalone
+            .map(
+              (r) =>
+                `${r.productName} [BAĞLI_ID: ${r.id}, günler: ${stepDaysText(r)}, saat: ${formatTime(r.hour, r.minute)}${
+                  r.activeId ? `, aktif: ${r.activeId}` : ''
+                }${r.note ? `, not: ${r.note}` : ''}]`
+            )
+            .join('; ');
+
+    return {
+      routines,
+      contextText: [
+        'KULLANICININ GÜNCEL RUTİN BİLGİSİ:',
+        `- SOS Bariyer Onarım Modu: ${sosActive ? 'AÇIK (aktif içerikler geçici olarak duraklatıldı)' : 'Kapalı'}`,
+        `- ${formatGroup(groups.morning)}`,
+        `- ${formatGroup(groups.evening)}`,
+        `- Bağımsız Hatırlatıcılar: ${standaloneText}`,
+      ].join('\n'),
+    };
+  } catch (e) {
+    console.warn('Rutin bağlamı okunamadı:', e);
+    return { routines: [], contextText: '' };
+  }
+};
+
+const normalizeActionDays = (days) => {
+  if (!Array.isArray(days) || days.length === 0) return [...ALL_DAYS];
+  const nums = days.map((d) => Number(d)).filter((n) => Number.isInteger(n));
+  // Model yanlışlıkla 1..7 gönderirse proje formatı olan 0..6'ya çevir
+  const shifted = nums.includes(7) && !nums.includes(0) ? nums.map((n) => n - 1) : nums;
+  const valid = [...new Set(shifted.filter((n) => n >= 0 && n <= 6))].sort((a, b) => a - b);
+  return valid.length > 0 ? valid : [...ALL_DAYS];
+};
+
+const normalizeAction = (parsed, routines = []) => {
+  if (!parsed || typeof parsed !== 'object') return null;
+  const type =
+    parsed.type === 'add_standalone'
+      ? 'add_standalone'
+      : parsed.type === 'set_group'
+      ? 'set_group'
+      : null;
+  if (!type) return null;
+
+  const groupId = parsed.groupId === 'morning' || parsed.groupId === 'evening' ? parsed.groupId : 'evening';
+  const mode = parsed.mode === 'replace' ? 'replace' : 'append';
+  const routinesById = new Map(routines.map((r) => [r.id, r]));
+  const groupLinked =
+    type === 'set_group' ? routines.filter((r) => r.location === groupId) : [];
+  const usedLinkedIds = new Set();
+  const normStr = (v) => String(v ?? '').trim().toLocaleLowerCase('tr-TR');
+
+  const rawSteps = Array.isArray(parsed.steps) ? parsed.steps : [];
+  const steps = rawSteps
+    .map((s) => {
+      if (!s || typeof s !== 'object') return null;
+      const rawLinkedId = typeof s.linkedId === 'string' ? s.linkedId.trim() : '';
+      let linkedRoutine =
+        rawLinkedId && !usedLinkedIds.has(rawLinkedId)
+          ? routinesById.get(rawLinkedId) ?? null
+          : null;
+
+      // AI linkedId yazmayı unuttuysa bu gruba zaten bağlı hatırlatıcıyla isim/activeId eşleştir
+      if (!linkedRoutine && type === 'set_group') {
+        const nameNorm = normStr(s.name);
+        if (nameNorm) {
+          linkedRoutine =
+            groupLinked.find(
+              (r) => !usedLinkedIds.has(r.id) && normStr(r.productName) === nameNorm
+            ) ?? null;
+        }
+        if (!linkedRoutine && VALID_ACTIVE_IDS.has(s.activeId)) {
+          linkedRoutine =
+            groupLinked.find(
+              (r) => !usedLinkedIds.has(r.id) && r.activeId === s.activeId
+            ) ?? null;
+        }
+      }
+
+      if (linkedRoutine) {
+        usedLinkedIds.add(linkedRoutine.id);
+        return {
+          linkedId: linkedRoutine.id,
+          activeId: linkedRoutine.activeId ?? null,
+          category: linkedRoutine.category ?? null,
+          name: linkedRoutine.productName,
+          note: linkedRoutine.note || '',
+          days: [...linkedRoutine.days],
+          everyDay: linkedRoutine.days.length === 7,
+        };
+      }
+
+      const activeId = VALID_ACTIVE_IDS.has(s.activeId) ? s.activeId : null;
+      const active = activeId ? getActiveById(activeId) : null;
+      const name = String(s.name ?? '').trim() || active?.name || '';
+      if (!name) return null;
+      const days = normalizeActionDays(s.days);
+      return {
+        linkedId: null,
+        activeId,
+        category: active?.category ?? null,
+        name,
+        note: sanitizeNote(s.note),
+        days,
+        everyDay: days.length === 7,
+      };
+    })
+    .filter(Boolean);
+
+  if (steps.length === 0) return null;
+
+  const defaultSummary =
+    type === 'set_group'
+      ? `${groupId === 'morning' ? 'Sabah' : 'Akşam'} Rutinine ${steps.length} adım ${
+          mode === 'replace' ? 'ayarlanacak' : 'eklenecek'
+        }`
+      : `${steps.length} bağımsız hatırlatıcı eklenecek`;
+
+  return {
+    type,
+    groupId,
+    mode,
+    summary: String(parsed.summary ?? '').trim() || defaultSummary,
+    steps,
+  };
+};
+
+const extractRoutineAction = (raw, routines = []) => {
+  const str = String(raw ?? '');
+  const match = str.match(/<<<ROUTINE_ACTION>>>([\s\S]*?)<<<END_ACTION>>>/);
+  if (!match) {
+    return { text: cleanText(str), action: null };
+  }
+  const visibleRaw = str.replace(match[0], '').trim();
+  const jsonBody = match[1].replace(/```json|```/gi, '').trim();
+  let action = null;
+  try {
+    action = normalizeAction(JSON.parse(jsonBody), routines);
+  } catch (e) {
+    console.warn('Rutin aksiyonu JSON ayrıştırılamadı:', e?.message);
+    action = null;
+  }
+  const text = cleanText(visibleRaw) || (action ? action.summary : '');
+  return { text, action };
 };
 
 const getOfflineFallback = (lastUserText) => {
@@ -77,47 +325,26 @@ const getOfflineFallback = (lastUserText) => {
   return null;
 };
 
-export const askAssistant = async (messages) => {
-  const keys = getApiKeys();
-  if (keys.length === 0) {
-    return {
-      isError: true,
-      text: 'Asistanı kullanabilmek için .env dosyasına API anahtarı eklemelisin.',
-    };
-  }
-
-  const baseContents = toContents(messages, false);
-  if (baseContents.length === 0) {
-    return { isError: true, text: 'Lütfen önce bir soru yaz.' };
-  }
-
-  const lastUserText = baseContents[baseContents.length - 1]?.parts?.[0]?.text || '';
-
+/**
+ * Mevcut çoklu anahtar (round-robin) + 6 model rotasyonu havuzunu çalıştırır.
+ */
+const runWithModelPool = async ({ keys, buildPayload, logLabel }) => {
   const startIdx = keyRoundRobin % keys.length;
   keyRoundRobin += 1;
   const orderedKeys = [...keys.slice(startIdx), ...keys.slice(0, startIdx)];
 
   for (const model of MODELS) {
     const isGemma = model.includes('gemma');
-    const contents = isGemma ? toContents(messages, true) : baseContents;
-
-    const payload = {
-      contents,
-      generationConfig: { temperature: 0.5 },
-    };
-    if (!isGemma) {
-      payload.systemInstruction = { parts: [{ text: SYSTEM_PROMPT }] };
-    }
-
-    const bodyStr = JSON.stringify(payload);
+    const bodyStr = JSON.stringify(buildPayload(isGemma));
 
     for (let kIdx = 0; kIdx < orderedKeys.length; kIdx += 1) {
       const apiKey = orderedKeys[kIdx];
-        const url =
-            'https' + '://generativelanguage.googleapis.com/v1beta/' +
-            model +
-            ':generateContent?key=' +
-            encodeURIComponent(apiKey);
+      const url =
+        'https' +
+        '://generativelanguage.googleapis.com/v1beta/' +
+        model +
+        ':generateContent?key=' +
+        encodeURIComponent(apiKey);
 
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
@@ -131,31 +358,135 @@ export const askAssistant = async (messages) => {
         });
 
         if (!response.ok) {
-          console.log(`Asistan geçiş (${model} | Anahtar #${kIdx + 1}): HTTP ${response.status}`);
+          console.log(`${logLabel} geçiş (${model} | Anahtar #${kIdx + 1}): HTTP ${response.status}`);
           continue;
         }
 
         const data = await response.json();
         const raw = data?.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
-        const text = cleanText(raw);
-
-        if (!text) continue;
-        return { isError: false, text };
+        if (!raw.trim()) continue;
+        return raw;
       } catch (e) {
-        console.log(`Asistan geçiş (${model} | Anahtar #${kIdx + 1}): ${e?.message}`);
+        console.log(`${logLabel} geçiş (${model} | Anahtar #${kIdx + 1}): ${e?.message}`);
       } finally {
         clearTimeout(timer);
       }
     }
   }
 
+  return null;
+};
+
+export const askAssistant = async (messages) => {
+  const keys = getApiKeys();
+  if (keys.length === 0) {
+    return {
+      isError: true,
+      text: 'Asistanı kullanabilmek için .env dosyasına API anahtarı eklemelisin.',
+      action: null,
+    };
+  }
+
+  const baseContents = toContents(messages, false);
+  if (baseContents.length === 0) {
+    return { isError: true, text: 'Lütfen önce bir soru yaz.', action: null };
+  }
+
+  const lastUserText = baseContents[baseContents.length - 1]?.parts?.[0]?.text || '';
+  const { routines, contextText } = await buildRoutineContext();
+  const fullSystemPrompt = contextText
+    ? `${SYSTEM_PROMPT}\n\n${contextText}`
+    : SYSTEM_PROMPT;
+
+  const raw = await runWithModelPool({
+    keys,
+    logLabel: 'Asistan',
+    buildPayload: (isGemma) => {
+      const contents = isGemma ? toContents(messages, true, fullSystemPrompt) : baseContents;
+      const payload = {
+        contents,
+        generationConfig: { temperature: 0.5 },
+      };
+      if (!isGemma) {
+        payload.systemInstruction = { parts: [{ text: fullSystemPrompt }] };
+      }
+      return payload;
+    },
+  });
+
+  if (raw) {
+    const { text, action } = extractRoutineAction(raw, routines);
+    if (text) return { isError: false, text, action };
+  }
+
   const fallback = getOfflineFallback(lastUserText);
   if (fallback) {
-    return { isError: false, text: fallback };
+    return { isError: false, text: fallback, action: null };
   }
 
   return {
     isError: true,
     text: 'Bağlantı kurulamadı veya servis şu an çok yoğun. Lütfen internetini kontrol edip tekrar dene.',
+    action: null,
+  };
+};
+
+/**
+ * Verilen ürün veya aktif için 1-2 kısa cümlelik pratik Türkçe kullanım notu üretir.
+ * Mevcut çoklu anahtar ve 6 model havuzunu kullanır.
+ */
+export const generateUsageNote = async (itemName) => {
+  const cleanItem = String(itemName ?? '').trim();
+  if (!cleanItem) {
+    return { isError: true, note: '', error: 'Önce bir aktif içerik seç veya ürün adı yaz.' };
+  }
+
+  const keys = getApiKeys();
+  if (keys.length === 0) {
+    return {
+      isError: true,
+      note: '',
+      error: 'AI notu için .env dosyasına API anahtarı eklemelisin.',
+    };
+  }
+
+  const userPrompt = `Ürün/aktif: ${cleanItem}. En fazla 1-2 kısa cümlelik pratik kullanım uyarısı yaz.`;
+  const raw = await runWithModelPool({
+    keys,
+    logLabel: 'Kullanım Notu',
+    buildPayload: (isGemma) => {
+      const payload = {
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text: isGemma
+                  ? `${USAGE_NOTE_SYSTEM_PROMPT}\n\n${userPrompt}`
+                  : userPrompt,
+              },
+            ],
+          },
+        ],
+        generationConfig: { temperature: 0.4 },
+      };
+      if (!isGemma) {
+        payload.systemInstruction = { parts: [{ text: USAGE_NOTE_SYSTEM_PROMPT }] };
+      }
+      return payload;
+    },
+  });
+
+  if (raw) {
+    const note = cleanText(raw)
+      .replace(/^["'«»]|["'«»]$/g, '')
+      .trim();
+    if (note) return { isError: false, note };
+  }
+
+  return {
+    isError: true,
+    note: '',
+    error: 'Kullanım notu üretilemedi. Bağlantını kontrol edip tekrar dene.',
   };
 };

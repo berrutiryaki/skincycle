@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Modal,
   View,
@@ -10,6 +10,7 @@ import {
   KeyboardAvoidingView,
   Platform,
   Alert,
+  ActivityIndicator,
   StyleSheet,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -18,6 +19,7 @@ import db from '../data/ingredientsDb.json';
 import TimePicker from './TimePicker';
 import Chip from './Chip';
 import RepeatSettings from './RepeatSettings';
+import { generateUsageNote } from '../services/assistantService';
 import {
   DAY_LABELS,
   GROUP_META,
@@ -35,13 +37,19 @@ const emptyForm = { activeId: null, name: '', note: '', everyDay: true, days: []
 export default function GroupEditModal({ visible, group, routines, onClose, onSave }) {
   const [draft, setDraft] = useState(null);
   const [form, setForm] = useState(emptyForm);
+  const [editingStepId, setEditingStepId] = useState(null);
+  const [noteLoading, setNoteLoading] = useState(false);
   const [error, setError] = useState('');
+  const scrollRef = useRef(null);
+  const addBoxYRef = useRef(0);
 
   // Yalnızca açılışta ve rutin değiştiğinde doldur (arka plandaki bildirim güncellemeleri formu sıfırlamasın)
   useEffect(() => {
     if (!visible || !group) return;
     setDraft({ ...group, steps: syncGroupSteps(group, routines) });
     setForm(emptyForm);
+    setEditingStepId(null);
+    setNoteLoading(false);
     setError('');
   }, [visible, group?.id]);
 
@@ -49,6 +57,8 @@ export default function GroupEditModal({ visible, group, routines, onClose, onSa
   const meta = GROUP_META[group.id];
   const routinesById = new Map(routines.map((r) => [r.id, r]));
   const linkedIds = draft.steps.filter(isLinkedStep).map((s) => s.routineId);
+  const selectedActive = db.actives.find((a) => a.id === form.activeId);
+  const hasNoteTarget = !!(form.name.trim() || selectedActive);
 
   const moveStep = (index, dir) =>
     setDraft((d) => {
@@ -60,8 +70,37 @@ export default function GroupEditModal({ visible, group, routines, onClose, onSa
     });
 
   // Kendi adımını siler; bağlı hatırlatıcıysa yalnızca bu rutinden bağlantısını kaldırır
-  const removeStep = (id) =>
+  const removeStep = (id) => {
     setDraft((d) => ({ ...d, steps: d.steps.filter((s) => s.id !== id) }));
+    if (editingStepId === id) {
+      setEditingStepId(null);
+      setForm(emptyForm);
+      setError('');
+    }
+  };
+
+  const startEditStep = (step) => {
+    setEditingStepId(step.id);
+    setError('');
+    setForm({
+      activeId: step.activeId ?? null,
+      name: step.name ?? '',
+      note: step.note ?? '',
+      everyDay: !!step.everyDay,
+      days: step.everyDay ? [] : [...(step.days || [])],
+    });
+    if (addBoxYRef.current > 0) {
+      setTimeout(() => {
+        scrollRef.current?.scrollTo({ y: Math.max(0, addBoxYRef.current - 12), animated: true });
+      }, 60);
+    }
+  };
+
+  const cancelEditStep = () => {
+    setEditingStepId(null);
+    setForm(emptyForm);
+    setError('');
+  };
 
   const toggleDay = (i) =>
     setForm((f) => ({
@@ -70,7 +109,35 @@ export default function GroupEditModal({ visible, group, routines, onClose, onSa
       days: f.days.includes(i) ? f.days.filter((d) => d !== i) : [...f.days, i].sort(),
     }));
 
-  const addStep = () => {
+  const handleGenerateNote = async () => {
+    if (noteLoading) return;
+    const customName = form.name.trim();
+    const activeName = selectedActive?.name || '';
+    const itemName =
+      customName && activeName && customName.toLowerCase() !== activeName.toLowerCase()
+        ? `${customName} (${activeName})`
+        : customName || activeName;
+
+    if (!itemName) {
+      setError('AI notu için önce bir aktif içerik seç veya ürün adı yaz.');
+      return;
+    }
+
+    setError('');
+    setNoteLoading(true);
+    try {
+      const res = await generateUsageNote(itemName);
+      if (res.isError) {
+        setError(res.error || 'Kullanım notu üretilemedi.');
+      } else {
+        setForm((f) => ({ ...f, note: res.note }));
+      }
+    } finally {
+      setNoteLoading(false);
+    }
+  };
+
+  const submitStep = () => {
     const active = db.actives.find((a) => a.id === form.activeId);
     const name = form.name.trim() || active?.name || '';
     if (!name) return setError('Bir aktif seç ya da adım adını yaz.');
@@ -78,8 +145,8 @@ export default function GroupEditModal({ visible, group, routines, onClose, onSa
       return setError('"Her gün"ü seç ya da en az bir gün işaretle.');
     }
     setError('');
-    const step = {
-      id: `${Date.now()}`,
+
+    const payload = {
       activeId: active?.id ?? null,
       category: active?.category ?? null,
       name,
@@ -87,7 +154,16 @@ export default function GroupEditModal({ visible, group, routines, onClose, onSa
       everyDay: form.everyDay,
       days: form.everyDay ? [] : form.days,
     };
-    setDraft((d) => ({ ...d, steps: [...d.steps, step] }));
+
+    if (editingStepId) {
+      setDraft((d) => ({
+        ...d,
+        steps: d.steps.map((s) => (s.id === editingStepId ? { ...s, ...payload } : s)),
+      }));
+      setEditingStepId(null);
+    } else {
+      setDraft((d) => ({ ...d, steps: [...d.steps, { id: `${Date.now()}`, ...payload }] }));
+    }
     setForm(emptyForm);
   };
 
@@ -131,6 +207,7 @@ export default function GroupEditModal({ visible, group, routines, onClose, onSa
           </Text>
 
           <ScrollView
+            ref={scrollRef}
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
             contentContainerStyle={styles.scrollContent}
@@ -177,24 +254,39 @@ export default function GroupEditModal({ visible, group, routines, onClose, onSa
               const title = linked ? linkedRoutine.productName : s.name;
               const daysLabel = linked ? stepDaysText(linkedRoutine) : stepDaysText(s);
               const note = linked ? linkedRoutine.note : s.note;
+              const isEditingThis = !linked && editingStepId === s.id;
+
+              const content = (
+                <>
+                  <View style={styles.stepTitleRow}>
+                    <Text style={styles.stepName} numberOfLines={2}>
+                      {title}
+                    </Text>
+                    {linked && (
+                      <View style={styles.linkedTag}>
+                        <Text style={styles.linkedTagText}>Bağlı</Text>
+                      </View>
+                    )}
+                  </View>
+                  <Text style={styles.stepMeta}>{daysLabel}</Text>
+                  {!!note && <Text style={styles.stepNote}>📝 {note}</Text>}
+                </>
+              );
 
               return (
-                <View key={s.id} style={styles.stepRow}>
+                <View key={s.id} style={[styles.stepRow, isEditingThis && styles.stepRowEditing]}>
                   <Text style={styles.stepIndex}>{i + 1}</Text>
-                  <View style={{ flex: 1, paddingRight: 8 }}>
-                    <View style={styles.stepTitleRow}>
-                      <Text style={styles.stepName} numberOfLines={2}>
-                        {title}
-                      </Text>
-                      {linked && (
-                        <View style={styles.linkedTag}>
-                          <Text style={styles.linkedTagText}>Bağlı</Text>
-                        </View>
-                      )}
-                    </View>
-                    <Text style={styles.stepMeta}>{daysLabel}</Text>
-                    {!!note && <Text style={styles.stepNote}>📝 {note}</Text>}
-                  </View>
+                  {linked ? (
+                    <View style={{ flex: 1, paddingRight: 8 }}>{content}</View>
+                  ) : (
+                    <TouchableOpacity
+                      style={{ flex: 1, paddingRight: 8 }}
+                      activeOpacity={0.7}
+                      onPress={() => startEditStep(s)}
+                    >
+                      {content}
+                    </TouchableOpacity>
+                  )}
                   <TouchableOpacity onPress={() => moveStep(i, -1)} disabled={i === 0} hitSlop={6}>
                     <Ionicons
                       name="arrow-up"
@@ -206,7 +298,7 @@ export default function GroupEditModal({ visible, group, routines, onClose, onSa
                     onPress={() => moveStep(i, 1)}
                     disabled={i === draft.steps.length - 1}
                     hitSlop={6}
-                    style={{ marginHorizontal: 10 }}
+                    style={{ marginHorizontal: 8 }}
                   >
                     <Ionicons
                       name="arrow-down"
@@ -214,6 +306,16 @@ export default function GroupEditModal({ visible, group, routines, onClose, onSa
                       color={i === draft.steps.length - 1 ? COLORS.border : COLORS.primary}
                     />
                   </TouchableOpacity>
+                  {!linked && (
+                    <TouchableOpacity
+                      onPress={() => startEditStep(s)}
+                      hitSlop={6}
+                      style={{ marginRight: 8 }}
+                      accessibilityLabel="Adımı düzenle"
+                    >
+                      <Ionicons name="create-outline" size={20} color={COLORS.primary} />
+                    </TouchableOpacity>
+                  )}
                   <TouchableOpacity
                     onPress={() => removeStep(s.id)}
                     hitSlop={6}
@@ -229,9 +331,16 @@ export default function GroupEditModal({ visible, group, routines, onClose, onSa
               );
             })}
 
-            {/* Yeni adım */}
-            <View style={styles.addBox}>
-              <Text style={styles.addTitle}>Yeni Adım Ekle</Text>
+            {/* Yeni adım / Adım düzenleme formu */}
+            <View
+              style={styles.addBox}
+              onLayout={(e) => {
+                addBoxYRef.current = e.nativeEvent.layout.y;
+              }}
+            >
+              <Text style={styles.addTitle}>
+                {editingStepId ? 'Adımı Düzenle' : 'Yeni Adım Ekle'}
+              </Text>
 
               <Text style={styles.label}>Aktif İçerik (isteğe bağlı)</Text>
               <View style={styles.wrap}>
@@ -256,7 +365,20 @@ export default function GroupEditModal({ visible, group, routines, onClose, onSa
                 onChangeText={(t) => setForm((f) => ({ ...f, name: t }))}
               />
 
-              <Text style={styles.label}>Kullanım Notu</Text>
+              <View style={styles.labelRow}>
+                <Text style={styles.labelInline}>Kullanım Notu</Text>
+                <TouchableOpacity
+                  style={[styles.aiNoteBtn, !hasNoteTarget && styles.aiNoteBtnMuted]}
+                  onPress={handleGenerateNote}
+                  disabled={noteLoading}
+                >
+                  {noteLoading ? (
+                    <ActivityIndicator size="small" color={COLORS.primary} />
+                  ) : (
+                    <Text style={styles.aiNoteText}>✨ AI ile Yaz</Text>
+                  )}
+                </TouchableOpacity>
+              </View>
               <TextInput
                 style={[styles.input, styles.noteInput]}
                 placeholder="ör. Islak cilde sürme, 10 dk beklet"
@@ -284,9 +406,23 @@ export default function GroupEditModal({ visible, group, routines, onClose, onSa
                 ))}
               </View>
 
-              <TouchableOpacity style={styles.addBtn} onPress={addStep}>
-                <Text style={styles.addBtnText}>+ Adımı Ekle</Text>
-              </TouchableOpacity>
+              {editingStepId ? (
+                <View style={styles.stepFormActions}>
+                  <TouchableOpacity style={styles.cancelStepBtn} onPress={cancelEditStep}>
+                    <Text style={styles.cancelStepText}>İptal</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.addBtn, styles.updateStepBtn]}
+                    onPress={submitStep}
+                  >
+                    <Text style={styles.updateStepText}>Adımı Güncelle</Text>
+                  </TouchableOpacity>
+                </View>
+              ) : (
+                <TouchableOpacity style={styles.addBtn} onPress={submitStep}>
+                  <Text style={styles.addBtnText}>+ Adımı Ekle</Text>
+                </TouchableOpacity>
+              )}
             </View>
 
             {/* Bağımsız hatırlatıcılar */}
@@ -374,6 +510,24 @@ const styles = StyleSheet.create({
     marginTop: 14,
     marginBottom: 8,
   },
+  labelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 14,
+    marginBottom: 8,
+  },
+  labelInline: { fontSize: 14, fontWeight: '600', lineHeight: 20, color: COLORS.text },
+  aiNoteBtn: {
+    backgroundColor: COLORS.primaryLight,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 12,
+    minWidth: 92,
+    alignItems: 'center',
+  },
+  aiNoteBtnMuted: { opacity: 0.6 },
+  aiNoteText: { fontSize: 12, fontWeight: '700', color: COLORS.primary },
   sectionTitle: { fontSize: 16, fontWeight: '700', color: COLORS.text, marginTop: 24, marginBottom: 6 },
   hint: { fontSize: 13, color: COLORS.textSecondary, lineHeight: 19, marginBottom: 6 },
   stepRow: {
@@ -385,6 +539,10 @@ const styles = StyleSheet.create({
     borderColor: COLORS.border,
     padding: 10,
     marginTop: 8,
+  },
+  stepRowEditing: {
+    borderColor: COLORS.primary,
+    backgroundColor: COLORS.primaryLight,
   },
   stepIndex: {
     width: 24,
@@ -440,6 +598,20 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   addBtnText: { color: COLORS.primary, fontWeight: '700' },
+  stepFormActions: { flexDirection: 'row', marginTop: 10 },
+  cancelStepBtn: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: 12,
+    alignItems: 'center',
+    backgroundColor: COLORS.background,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    marginRight: 8,
+  },
+  cancelStepText: { color: COLORS.textSecondary, fontWeight: '600' },
+  updateStepBtn: { flex: 1, marginTop: 0, backgroundColor: COLORS.primary },
+  updateStepText: { color: '#FFFFFF', fontWeight: '700' },
   linkRow: {
     flexDirection: 'row',
     alignItems: 'center',

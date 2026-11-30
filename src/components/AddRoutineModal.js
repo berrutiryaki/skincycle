@@ -8,6 +8,7 @@ import {
   ScrollView,
   KeyboardAvoidingView,
   Platform,
+  ActivityIndicator,
   StyleSheet,
 } from 'react-native';
 import { COLORS } from '../theme';
@@ -15,6 +16,7 @@ import db from '../data/ingredientsDb.json';
 import TimePicker from './TimePicker';
 import Chip from './Chip';
 import RepeatSettings from './RepeatSettings';
+import { generateUsageNote } from '../services/assistantService';
 import { DAY_LABELS, LOCATION_LABELS } from '../utils/routineUtils';
 
 const LOCATIONS = ['standalone', 'morning', 'evening'];
@@ -32,6 +34,7 @@ const initialState = {
 
 export default function AddRoutineModal({ visible, routine, onClose, onSubmit }) {
   const [form, setForm] = useState(initialState);
+  const [noteLoading, setNoteLoading] = useState(false);
   const [error, setError] = useState('');
   const isEdit = !!routine;
 
@@ -39,6 +42,7 @@ export default function AddRoutineModal({ visible, routine, onClose, onSubmit })
   useEffect(() => {
     if (!visible) return;
     setError('');
+    setNoteLoading(false);
     setForm(
       routine
         ? {
@@ -67,6 +71,35 @@ export default function AddRoutineModal({ visible, routine, onClose, onSubmit })
     }));
 
   const selectedActive = db.actives.find((a) => a.id === form.activeId);
+  const hasNoteTarget = !!(form.productName.trim() || selectedActive);
+
+  const handleGenerateNote = async () => {
+    if (noteLoading) return;
+    const customName = form.productName.trim();
+    const activeName = selectedActive?.name || '';
+    const itemName =
+      customName && activeName && customName.toLowerCase() !== activeName.toLowerCase()
+        ? `${customName} (${activeName})`
+        : customName || activeName;
+
+    if (!itemName) {
+      setError('AI notu için önce bir aktif içerik seç veya ürün adı yaz.');
+      return;
+    }
+
+    setError('');
+    setNoteLoading(true);
+    try {
+      const res = await generateUsageNote(itemName);
+      if (res.isError) {
+        setError(res.error || 'Kullanım notu üretilemedi.');
+      } else {
+        setForm((f) => ({ ...f, note: res.note }));
+      }
+    } finally {
+      setNoteLoading(false);
+    }
+  };
 
   const submit = () => {
     if (!selectedActive) return setError('Lütfen bir içerik kategorisi seç.');
@@ -119,7 +152,20 @@ export default function AddRoutineModal({ visible, routine, onClose, onSubmit })
               onChangeText={(t) => setForm((f) => ({ ...f, productName: t }))}
             />
 
-            <Text style={styles.label}>Özel Not</Text>
+            <View style={styles.labelRow}>
+              <Text style={styles.labelInline}>Kullanım Notu</Text>
+              <TouchableOpacity
+                style={[styles.aiNoteBtn, !hasNoteTarget && styles.aiNoteBtnMuted]}
+                onPress={handleGenerateNote}
+                disabled={noteLoading}
+              >
+                {noteLoading ? (
+                  <ActivityIndicator size="small" color={COLORS.primary} />
+                ) : (
+                  <Text style={styles.aiNoteText}>✨ AI ile Yaz</Text>
+                )}
+              </TouchableOpacity>
+            </View>
             <TextInput
               style={[styles.input, styles.noteInput]}
               placeholder="ör. Kuru cilde uygula, üstüne bariyer kremi sür"
@@ -205,6 +251,24 @@ const styles = StyleSheet.create({
   },
   title: { fontSize: 20, fontWeight: '700', color: COLORS.text, marginBottom: 8 },
   label: { fontSize: 14, fontWeight: '600', color: COLORS.text, marginTop: 14, marginBottom: 8 },
+  labelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 14,
+    marginBottom: 8,
+  },
+  labelInline: { fontSize: 14, fontWeight: '600', color: COLORS.text },
+  aiNoteBtn: {
+    backgroundColor: COLORS.primaryLight,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 12,
+    minWidth: 92,
+    alignItems: 'center',
+  },
+  aiNoteBtnMuted: { opacity: 0.6 },
+  aiNoteText: { fontSize: 12, fontWeight: '700', color: COLORS.primary },
   input: {
     backgroundColor: COLORS.surface,
     borderWidth: 1,

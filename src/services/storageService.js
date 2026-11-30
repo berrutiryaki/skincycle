@@ -1,5 +1,13 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { toDateKey } from '../utils/routineUtils';
+import {
+  ALL_DAYS,
+  getActiveById,
+  isLinkedStep,
+  normalizeRoutine,
+  reconcileGroups,
+  syncGroupSteps,
+  toDateKey,
+} from '../utils/routineUtils';
 
 const ROUTINES_KEY = '@skincycle_routines';
 const SOS_MODE_KEY = '@skincycle_sos_mode';
@@ -187,4 +195,180 @@ export const removeCompletionEntry = async (dateKey, entryId) => {
     console.error('Tamamlama geçmişi kaydedilemedi:', e);
   }
   return next;
+};
+
+
+/* ----------------------- Asistan rutin aksiyonu ----------------------- */
+
+const DAY_ONLY_WORDS = new Set([
+  'her', 'gün', 'gun', 'hergün', 'hergun', 'günlük', 'gunluk',
+  'pzt', 'sal', 'çar', 'car', 'per', 'cum', 'cmt', 'paz',
+  'pazartesi', 'salı', 'sali', 'çarşamba', 'carsamba',
+  'perşembe', 'persembe', 'cuma', 'cumartesi', 'pazar',
+  've', 'ile', 'günler', 'gunler', 'günleri', 'gunleri',
+]);
+
+const normStr = (s) => String(s ?? '').trim().toLocaleLowerCase('tr-TR');
+
+const isDayOnlyNote = (note) => {
+  const trimmed = String(note ?? '').trim();
+  if (!trimmed) return true;
+  const cleaned = trimmed
+    .toLocaleLowerCase('tr-TR')
+    .replace(/[,.;:/\-–—()\[\]]+/g, ' ')
+    .trim();
+  if (!cleaned) return true;
+  return cleaned.split(/\s+/).every((t) => DAY_ONLY_WORDS.has(t));
+};
+
+/**
+ * Cilt Asistanı'ndan gelen onaylı rutin aksiyonunu akıllı koruma ile uygular:
+ *  - linkedId veya isim/activeId eşleşmesiyle mevcut bağlı hatırlatıcıların bağını,
+ *    günlerini ve susturulmuş tekil bildirim durumunu korur.
+ *  - "Her gün" / gün adı gibi sahte notları ayıklar; aynı isimli mevcut adımın
+ *    gerçek kullanım notunu korur.
+ * Güncel { routines, groups, sosActive, logs } nesnesini döner (çağıran bildirimleri senkronize eder).
+ */
+export const applyRoutineAction = async (action) => {
+  const [rawRoutines, groups, sosActive, logs] = await Promise.all([
+    getRoutines(),
+    getGroups(),
+    getSosMode(),
+    getCompletionLogs(),
+  ]);
+  let nextRoutines = rawRoutines.map(normalizeRoutine);
+  let nextGroups = { ...groups };
+  const baseNow = Date.now();
+
+  if (action?.type === 'set_group') {
+    const groupId = action.groupId === 'morning' ? 'morning' : 'evening';
+    const target = nextGroups[groupId];
+    const routinesById = new Map(nextRoutines.map((r) => [r.id, r]));
+    const currentlyLinked = nextRoutines.filter((r) => r.location === groupId);
+    const existingSteps = syncGroupSteps(target, nextRoutines);
+    const existingOwnSteps = existingSteps.filter((es) => !isLinkedStep(es));
+
+    const keptLinkedIds = new Set();
+    const usedLinkedIds = new Set();
+    const usedOwnIds = new Set();
+
+    // append modunda mevcut bağlı hatırlatıcılar zaten grupta kalır
+    if (action.mode !== 'replace') {
+      currentlyLinked.forEach((r) => keptLinkedIds.add(r.id));
+    }
+
+    const findMatchedLinked = (s) => {
+      // a) Açık linkedId eşleşmesi
+      const explicitId = typeof s.linkedId === 'string' ? s.linkedId.trim() : '';
+      if (explicitId && routinesById.has(explicitId) && !usedLinkedIds.has(explicitId)) {
+        return routinesById.get(explicitId);
+      }
+
+      // b) AI linkedId yazmayı unuttuysa bu gruba zaten bağlı olan hatırlatıcılarla isim / activeId eşleştir
+      const stepNameNorm = normStr(s.name);
+      if (stepNameNorm) {
+        const byName = currentlyLinked.find(
+          (r) => !usedLinkedIds.has(r.id) && normStr(r.productName) === stepNameNorm
+        );
+        if (byName) return byName;
+      }
+      if (s.activeId) {
+        const byActive = currentlyLinked.find(
+          (r) => !usedLinkedIds.has(r.id) && r.activeId === s.activeId
+        );
+        if (byActive) return byActive;
+      }
+      return null;
+    };
+
+    const resolvedSteps = [];
+    (action.steps || []).forEach((s, idx) => {
+      const matchedLinked = findMatchedLinked(s);
+      if (matchedLinked) {
+        usedLinkedIds.add(matchedLinked.id);
+        keptLinkedIds.add(matchedLinked.id);
+        // append modunda bu bağlı hatırlatıcı zaten mevcut sırada varsa kopya ekleme
+        const alreadyInExisting =
+          action.mode !== 'replace' &&
+          existingSteps.some((es) => isLinkedStep(es) && es.routineId === matchedLinked.id);
+        if (!alreadyInExisting) {
+          resolvedSteps.push({
+            id: `link:${matchedLinked.id}`,
+            type: 'linked',
+            routineId: matchedLinked.id,
+          });
+        }
+        return;
+      }
+
+      const active = s.activeId ? getActiveById(s.activeId) : null;
+      const days = Array.isArray(s.days) && s.days.length > 0 ? s.days : [...ALL_DAYS];
+      const everyDay = s.everyDay ?? days.length === 7;
+      const name = String(s.name || active?.name || 'Adım').trim();
+
+      // c) Mevcut aynı isimli düz adımla eşleştirip kullanım notunu koru
+      const prevOwn = existingOwnSteps.find(
+        (es) => !usedOwnIds.has(es.id) && normStr(es.name) === normStr(name)
+      );
+      if (prevOwn) usedOwnIds.add(prevOwn.id);
+
+      const incomingNote = String(s.note ?? '').trim();
+      let finalNote;
+      if (!incomingNote || isDayOnlyNote(incomingNote)) {
+        finalNote = prevOwn && !isDayOnlyNote(prevOwn.note) ? String(prevOwn.note).trim() : '';
+      } else {
+        finalNote = incomingNote;
+      }
+
+      resolvedSteps.push({
+        id: action.mode === 'replace' && prevOwn ? prevOwn.id : `${baseNow}_${idx}`,
+        activeId: active?.id ?? null,
+        category: active?.category ?? null,
+        name,
+        note: finalNote,
+        everyDay,
+        days: everyDay ? [] : days,
+      });
+    });
+
+    if (action.mode === 'replace') {
+      // Korunan bağlı hatırlatıcıların bağını (ve günlerini/ayarlarını) koru; sadece çıkarılanları bağımsız yap
+      nextRoutines = nextRoutines.map((r) => {
+        if (keptLinkedIds.has(r.id)) return { ...r, location: groupId };
+        if (r.location === groupId) return { ...r, location: 'standalone' };
+        return r;
+      });
+      nextGroups[groupId] = { ...target, steps: resolvedSteps };
+    } else {
+      // append modunda yeni bir linkedId bağlandıysa onun konumunu güncelle
+      nextRoutines = nextRoutines.map((r) =>
+        keptLinkedIds.has(r.id) ? { ...r, location: groupId } : r
+      );
+      nextGroups[groupId] = { ...target, steps: [...existingSteps, ...resolvedSteps] };
+    }
+    nextGroups = reconcileGroups(nextGroups, nextRoutines);
+  } else if (action?.type === 'add_standalone') {
+    const defaultHour = action.groupId === 'morning' ? 8 : 21;
+    const added = (action.steps || []).map((s, idx) => {
+      const active = s.activeId ? getActiveById(s.activeId) : null;
+      const days = Array.isArray(s.days) && s.days.length > 0 ? s.days : [...ALL_DAYS];
+      const rawNote = String(s.note ?? '').trim();
+      return normalizeRoutine({
+        id: `${baseNow}_${idx}`,
+        productName: String(s.name || active?.name || 'Hatırlatıcı').trim(),
+        activeId: active?.id ?? null,
+        category: active?.category ?? 'safe',
+        note: isDayOnlyNote(rawNote) ? '' : rawNote,
+        days,
+        hour: defaultHour,
+        minute: 0,
+        location: 'standalone',
+      });
+    });
+    nextRoutines = [...nextRoutines, ...added];
+    nextGroups = reconcileGroups(nextGroups, nextRoutines);
+  }
+
+  await Promise.all([saveRoutines(nextRoutines), saveGroups(nextGroups)]);
+  return { routines: nextRoutines, groups: nextGroups, sosActive, logs };
 };

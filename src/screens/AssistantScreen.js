@@ -12,6 +12,7 @@ import {
     FlatList,
     TouchableOpacity,
     Alert,
+    ActivityIndicator,
     KeyboardAvoidingView,
     Keyboard,
     Modal,
@@ -25,6 +26,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS } from '../theme';
 import { askAssistant } from '../services/assistantService';
+import { applyRoutineAction, saveGroups, saveRoutines } from '../services/storageService';
+import { syncAllNotifications } from '../services/notificationService';
+import { stepDaysText } from '../utils/routineUtils';
 
 const STORAGE_KEY = '@skincycle_chat_sessions';
 const DRAWER_WIDTH = Dimensions.get('window').width;
@@ -35,29 +39,91 @@ const QUICK_QUESTIONS = [
     'Komedojenik içerik ne anlama geliyor?',
 ];
 
-function Bubble({ message }) {
-    const isUser = message.role === 'user';
+function ActionCard({ message, onApply, applying }) {
+    const { action, actionApplied } = message;
+    if (!action) return null;
+
     return (
-        <View style={[styles.row, isUser ? styles.rowUser : styles.rowAssistant]}>
-            <View
-                style={[
-                    styles.bubble,
-                    isUser ? styles.bubbleUser : styles.bubbleAssistant,
-                    message.isError && styles.bubbleError,
-                ]}
-            >
-                <Text style={[styles.bubbleText, isUser && styles.bubbleTextUser]}>{message.text}</Text>
+        <View style={styles.actionCard}>
+            <View style={styles.actionHeader}>
+                <Ionicons name="sparkles" size={16} color={COLORS.primary} />
+                <Text style={styles.actionSummary}>{action.summary}</Text>
             </View>
+
+            <View style={styles.actionSteps}>
+                {(action.steps || []).map((step, idx) => (
+                    <View key={`${step.name}-${idx}`} style={styles.actionStepRow}>
+                        <Text style={styles.actionStepBullet}>•</Text>
+                        <View style={{ flex: 1 }}>
+                            <Text style={styles.actionStepName}>
+                                {step.name}{' '}
+                                {step.linkedId ? (
+                                    <Text style={styles.actionStepLinked}>[Bağlı] </Text>
+                                ) : null}
+                                <Text style={styles.actionStepDays}>({stepDaysText(step)})</Text>
+                            </Text>
+                            {!!step.note && (
+                                <Text style={styles.actionStepNote} numberOfLines={2}>
+                                    {step.note}
+                                </Text>
+                            )}
+                        </View>
+                    </View>
+                ))}
+            </View>
+
+            <TouchableOpacity
+                style={[styles.applyBtn, actionApplied && styles.applyBtnDone]}
+                onPress={() => onApply(message)}
+                disabled={actionApplied || applying}
+            >
+                {applying ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                    <Text style={[styles.applyBtnText, actionApplied && styles.applyBtnDoneText]}>
+                        {actionApplied ? '✓ Rutinlerine Uygulandı' : '✓ Rutinlerime Uygula'}
+                    </Text>
+                )}
+            </TouchableOpacity>
         </View>
     );
 }
 
-export default function AssistantScreen({ navigation }) {
+function Bubble({ message, onApplyAction, applyingId }) {
+    const isUser = message.role === 'user';
+    return (
+        <View style={styles.messageGroup}>
+            <View style={[styles.row, isUser ? styles.rowUser : styles.rowAssistant]}>
+                <View
+                    style={[
+                        styles.bubble,
+                        isUser ? styles.bubbleUser : styles.bubbleAssistant,
+                        message.isError && styles.bubbleError,
+                    ]}
+                >
+                    <Text style={[styles.bubbleText, isUser && styles.bubbleTextUser]}>
+                        {message.text}
+                    </Text>
+                </View>
+            </View>
+            {!isUser && !!message.action && (
+                <ActionCard
+                    message={message}
+                    onApply={onApplyAction}
+                    applying={applyingId === message.id}
+                />
+            )}
+        </View>
+    );
+}
+
+export default function AssistantScreen({ navigation, route }) {
     const insets = useSafeAreaInsets();
     const [sessions, setSessions] = useState([]);
     const [activeId, setActiveId] = useState(null);
     const [input, setInput] = useState('');
     const [loadingId, setLoadingId] = useState(null);
+    const [applyingId, setApplyingId] = useState(null);
     const [loaded, setLoaded] = useState(false);
     const [keyboardPad, setKeyboardPad] = useState(0);
     const [drawerVisible, setDrawerVisible] = useState(false);
@@ -222,16 +288,17 @@ export default function AssistantScreen({ navigation }) {
     }, [navigation, openDrawer, startNewChat]);
 
     /* ------------------------------ Gönderme ------------------------------ */
-    const send = async (rawText) => {
+    const send = async (rawText, { forceNew = false } = {}) => {
         const text = (rawText ?? input).trim();
-        if (!text || loading) return;
+        if (!text || (!forceNew && loading)) return;
 
         const now = Date.now();
         const userMsg = { id: `u${now}`, role: 'user', text };
-        const sessionId = activeId ?? `s${now}`;
-        const next = [...messages, userMsg];
+        const createNew = forceNew || activeId === null;
+        const sessionId = createNew ? `s${now}` : activeId;
+        const next = createNew ? [userMsg] : [...messages, userMsg];
 
-        if (activeId === null) {
+        if (createNew) {
             setSessions((prev) => [
                 ...prev,
                 { id: sessionId, title: text.slice(0, 32), updatedAt: now, messages: next },
@@ -252,6 +319,8 @@ export default function AssistantScreen({ navigation }) {
             role: 'assistant',
             text: reply.text,
             isError: reply.isError,
+            action: reply.action ?? null,
+            actionApplied: false,
         };
         setSessions((prev) =>
             prev.map((s) =>
@@ -260,7 +329,45 @@ export default function AssistantScreen({ navigation }) {
                     : s
             )
         );
-        setLoadingId(null);
+        setLoadingId((cur) => (cur === sessionId ? null : cur));
+    };
+
+    const sendRef = useRef(send);
+    sendRef.current = send;
+
+    /* -------------------- Otomatik yorumlatma parametresi -------------------- */
+    const autoPrompt = route?.params?.autoPrompt;
+    useEffect(() => {
+        if (!loaded || !autoPrompt) return;
+        navigation?.setParams({ autoPrompt: undefined });
+        sendRef.current(autoPrompt, { forceNew: true });
+    }, [loaded, autoPrompt, navigation]);
+
+    /* -------------------- Onaylı rutin aksiyonunu uygula -------------------- */
+    const handleApplyAction = async (message) => {
+        if (!message?.action || message.actionApplied || applyingId) return;
+        setApplyingId(message.id);
+        try {
+            const state = await applyRoutineAction(message.action);
+            const synced = await syncAllNotifications(state);
+            await Promise.all([
+                saveRoutines(synced.routines),
+                saveGroups(synced.groups),
+            ]);
+            setSessions((prev) =>
+                prev.map((s) => ({
+                    ...s,
+                    messages: s.messages.map((m) =>
+                        m.id === message.id ? { ...m, actionApplied: true } : m
+                    ),
+                }))
+            );
+        } catch (e) {
+            console.warn('Rutin aksiyonu uygulanamadı:', e);
+            Alert.alert('Hata', 'Rutin güncellenirken bir sorun oluştu. Lütfen tekrar dene.');
+        } finally {
+            setApplyingId(null);
+        }
     };
 
     const sortedSessions = [...sessions].sort((a, b) => b.updatedAt - a.updatedAt);
@@ -294,7 +401,13 @@ export default function AssistantScreen({ navigation }) {
                     ref={listRef}
                     data={messages}
                     keyExtractor={(m) => m.id}
-                    renderItem={({ item }) => <Bubble message={item} />}
+                    renderItem={({ item }) => (
+                        <Bubble
+                            message={item}
+                            onApplyAction={handleApplyAction}
+                            applyingId={applyingId}
+                        />
+                    )}
                     contentContainerStyle={styles.list}
                     keyboardShouldPersistTaps="handled"
                     onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: true })}
@@ -431,7 +544,8 @@ const styles = StyleSheet.create({
     },
     chipText: { color: COLORS.primary, fontWeight: '600', fontSize: 14, textAlign: 'center' },
     list: { padding: 16 },
-    row: { flexDirection: 'row', marginBottom: 10 },
+    messageGroup: { marginBottom: 10 },
+    row: { flexDirection: 'row' },
     rowUser: { justifyContent: 'flex-end' },
     rowAssistant: { justifyContent: 'flex-start' },
     bubble: { maxWidth: '82%', paddingVertical: 10, paddingHorizontal: 14, borderRadius: 18 },
@@ -445,6 +559,48 @@ const styles = StyleSheet.create({
     bubbleError: { backgroundColor: COLORS.dangerLight, borderColor: COLORS.danger },
     bubbleText: { fontSize: 15, lineHeight: 21, color: COLORS.text },
     bubbleTextUser: { color: '#FFFFFF' },
+    actionCard: {
+        marginTop: 8,
+        maxWidth: '90%',
+        backgroundColor: COLORS.surface,
+        borderRadius: 16,
+        borderWidth: 1,
+        borderColor: COLORS.primary,
+        padding: 14,
+    },
+    actionHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 8 },
+    actionSummary: {
+        flex: 1,
+        marginLeft: 6,
+        fontSize: 14,
+        fontWeight: '700',
+        color: COLORS.text,
+    },
+    actionSteps: { marginBottom: 10 },
+    actionStepRow: { flexDirection: 'row', alignItems: 'flex-start', marginTop: 4 },
+    actionStepBullet: {
+        width: 14,
+        fontSize: 14,
+        fontWeight: '700',
+        color: COLORS.primary,
+    },
+    actionStepName: { fontSize: 13, fontWeight: '600', color: COLORS.text, lineHeight: 18 },
+    actionStepLinked: { fontSize: 11, fontWeight: '700', color: COLORS.primary },
+    actionStepDays: { fontWeight: '400', color: COLORS.textSecondary },
+    actionStepNote: { fontSize: 12, color: COLORS.textSecondary, marginTop: 1, lineHeight: 16 },
+    applyBtn: {
+        backgroundColor: COLORS.primary,
+        borderRadius: 12,
+        paddingVertical: 11,
+        alignItems: 'center',
+    },
+    applyBtnDone: {
+        backgroundColor: COLORS.primaryLight,
+        borderWidth: 1,
+        borderColor: COLORS.primary,
+    },
+    applyBtnText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
+    applyBtnDoneText: { color: COLORS.primary },
     typing: { fontSize: 14, color: COLORS.textSecondary, fontStyle: 'italic' },
     typingStandalone: {
         marginTop: 8,

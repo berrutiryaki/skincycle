@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -8,7 +8,6 @@ import {
   Alert,
   StyleSheet,
 } from 'react-native';
-import { useFocusEffect } from '@react-navigation/native';
 import { COLORS } from '../theme';
 import {
   getRoutines,
@@ -106,7 +105,7 @@ const mergeSync = (cur, res) => {
   };
 };
 
-export default function RoutineScreen() {
+export default function RoutineScreen({ navigation }) {
   const [data, setData] = useState({
     routines: [],
     groups: createDefaultGroups(),
@@ -144,20 +143,22 @@ export default function RoutineScreen() {
     if (sync) runSync();
   };
 
-  useFocusEffect(
-    useCallback(() => {
-      let alive = true;
-      (async () => {
-        const loaded = await loadAll();
-        if (!alive) return;
-        commit(loaded);
-        if (Date.now() - lastSyncAt > SYNC_INTERVAL_MS) runSync();
-      })();
-      return () => {
-        alive = false;
-      };
-    }, [])
-  );
+  useEffect(() => {
+    let alive = true;
+    const reload = async () => {
+      const loaded = await loadAll();
+      if (!alive) return;
+      commit(loaded);
+      if (Date.now() - lastSyncAt > SYNC_INTERVAL_MS) runSync();
+    };
+
+    reload();
+    const unsubscribe = navigation?.addListener('focus', reload);
+    return () => {
+      alive = false;
+      unsubscribe?.();
+    };
+  }, [navigation]);
 
   /* ------------------------ Rutin akışı (Başlat) ------------------------ */
 
@@ -391,6 +392,18 @@ export default function RoutineScreen() {
         );
       })}
 
+      <TouchableOpacity
+        style={styles.aiReviewBtn}
+        onPress={() =>
+          navigation?.navigate('Cilt Asistanı', {
+            autoPrompt:
+              'Mevcut sabah, akşam ve bağımsız rutinlerimi aktif uyumu, sıralama ve eksikler açısından inceler misin?',
+          })
+        }
+      >
+        <Text style={styles.aiReviewText}>✨ Rutinimi AI'a Yorumlat</Text>
+      </TouchableOpacity>
+
       <Text style={styles.sectionTitle}>Bağımsız Hatırlatıcılar</Text>
     </View>
   );
@@ -467,6 +480,17 @@ const styles = StyleSheet.create({
   sosCardOn: { backgroundColor: COLORS.dangerLight, borderColor: COLORS.danger },
   sosTitle: { fontSize: 16, fontWeight: '700', color: COLORS.text },
   sosDesc: { fontSize: 13, color: COLORS.textSecondary, marginTop: 4, lineHeight: 18 },
+  aiReviewBtn: {
+    backgroundColor: COLORS.primaryLight,
+    borderWidth: 1,
+    borderColor: COLORS.primary,
+    borderRadius: 14,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  aiReviewText: { color: COLORS.primary, fontSize: 14, fontWeight: '700' },
   sectionTitle: { fontSize: 16, fontWeight: '700', color: COLORS.text, marginTop: 8, marginBottom: 10 },
   empty: { padding: 24, alignItems: 'center' },
   emptyText: { color: COLORS.textSecondary, textAlign: 'center', lineHeight: 20 },
