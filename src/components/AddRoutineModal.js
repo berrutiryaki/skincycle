@@ -13,7 +13,11 @@ import {
 import { COLORS } from '../theme';
 import db from '../data/ingredientsDb.json';
 import TimePicker from './TimePicker';
-import { DAY_LABELS } from '../utils/routineUtils';
+import Chip from './Chip';
+import RepeatSettings from './RepeatSettings';
+import { DAY_LABELS, LOCATION_LABELS } from '../utils/routineUtils';
+
+const LOCATIONS = ['standalone', 'morning', 'evening'];
 
 const initialState = {
   productName: '',
@@ -21,6 +25,9 @@ const initialState = {
   note: '',
   days: [],
   time: { hour: 21, minute: 0 },
+  repeatCount: 0,
+  repeatInterval: 15,
+  location: 'standalone',
 };
 
 export default function AddRoutineModal({ visible, routine, onClose, onSubmit }) {
@@ -40,13 +47,15 @@ export default function AddRoutineModal({ visible, routine, onClose, onSubmit })
             note: routine.note ?? '',
             days: [...routine.days],
             time: { hour: routine.hour, minute: routine.minute },
+            repeatCount: routine.repeatCount ?? 0,
+            repeatInterval: routine.repeatInterval ?? 15,
+            location: routine.location ?? 'standalone',
           }
         : initialState
     );
   }, [visible, routine]);
 
   const close = () => {
-    setForm(initialState);
     setError('');
     onClose();
   };
@@ -57,22 +66,28 @@ export default function AddRoutineModal({ visible, routine, onClose, onSubmit })
       days: f.days.includes(i) ? f.days.filter((d) => d !== i) : [...f.days, i].sort(),
     }));
 
+  const selectedActive = db.actives.find((a) => a.id === form.activeId);
+
   const submit = () => {
-    if (!form.productName.trim()) return setError('Lütfen ürün adını gir.');
-    if (!form.activeId) return setError('Lütfen bir içerik kategorisi seç.');
+    if (!selectedActive) return setError('Lütfen bir içerik kategorisi seç.');
     if (form.days.length === 0) return setError('En az bir gün seçmelisin.');
     setError('');
-    const active = db.actives.find((a) => a.id === form.activeId);
     onSubmit({
-      productName: form.productName.trim(),
-      activeId: form.activeId,
-      category: active.category,
+      // Ürün adı boşsa seçilen aktifin adı kullanılır
+      productName: form.productName.trim() || selectedActive.name,
+      activeId: selectedActive.id,
+      category: selectedActive.category,
       note: form.note.trim(),
       days: form.days,
       hour: form.time.hour,
       minute: form.time.minute,
+      repeatCount: form.repeatCount,
+      repeatInterval: form.repeatInterval,
+      location: form.location,
     });
   };
+
+  const standalone = form.location === 'standalone';
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={close}>
@@ -81,32 +96,28 @@ export default function AddRoutineModal({ visible, routine, onClose, onSubmit })
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
         <View style={styles.sheet}>
-          <Text style={styles.title}>{isEdit ? 'Rutini Düzenle' : 'Yeni Rutin Ekle'}</Text>
+          <Text style={styles.title}>{isEdit ? 'Hatırlatıcıyı Düzenle' : 'Yeni Rutin Ekle'}</Text>
           <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-            <Text style={styles.label}>Ürün Adı</Text>
+            <Text style={styles.label}>Aktif İçerik Kategorisi</Text>
+            <View style={styles.wrap}>
+              {db.actives.map((a) => (
+                <Chip
+                  key={a.id}
+                  label={a.name}
+                  on={form.activeId === a.id}
+                  onPress={() => setForm((f) => ({ ...f, activeId: a.id }))}
+                />
+              ))}
+            </View>
+
+            <Text style={styles.label}>Ürün Adı (isteğe bağlı)</Text>
             <TextInput
               style={styles.input}
-              placeholder="ör. %2 Salisilik Asit Serumu"
+              placeholder="Ürün adı (isteğe bağlı)"
               placeholderTextColor={COLORS.textSecondary}
               value={form.productName}
               onChangeText={(t) => setForm((f) => ({ ...f, productName: t }))}
             />
-
-            <Text style={styles.label}>Aktif İçerik Kategorisi</Text>
-            <View style={styles.wrap}>
-              {db.actives.map((a) => {
-                const on = form.activeId === a.id;
-                return (
-                  <TouchableOpacity
-                    key={a.id}
-                    style={[styles.chip, on && styles.chipOn]}
-                    onPress={() => setForm((f) => ({ ...f, activeId: a.id }))}
-                  >
-                    <Text style={[styles.chipText, on && styles.chipTextOn]}>{a.name}</Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
 
             <Text style={styles.label}>Özel Not</Text>
             <TextInput
@@ -120,26 +131,51 @@ export default function AddRoutineModal({ visible, routine, onClose, onSubmit })
 
             <Text style={styles.label}>Haftanın Günleri</Text>
             <View style={styles.wrap}>
-              {DAY_LABELS.map((d, i) => {
-                const on = form.days.includes(i);
-                return (
-                  <TouchableOpacity
-                    key={d}
-                    style={[styles.dayChip, on && styles.chipOn]}
-                    onPress={() => toggleDay(i)}
-                  >
-                    <Text style={[styles.chipText, on && styles.chipTextOn]}>{d}</Text>
-                  </TouchableOpacity>
-                );
-              })}
+              {DAY_LABELS.map((d, i) => (
+                <Chip
+                  key={d}
+                  label={d}
+                  on={form.days.includes(i)}
+                  onPress={() => toggleDay(i)}
+                  style={styles.dayChip}
+                />
+              ))}
             </View>
 
-            <Text style={styles.label}>Hatırlatma Saati</Text>
-            <TimePicker
-              hour={form.time.hour}
-              minute={form.time.minute}
-              onChange={(time) => setForm((f) => ({ ...f, time }))}
-            />
+            <Text style={styles.label}>Konum</Text>
+            <View style={styles.wrap}>
+              {LOCATIONS.map((loc) => (
+                <Chip
+                  key={loc}
+                  label={LOCATION_LABELS[loc]}
+                  on={form.location === loc}
+                  onPress={() => setForm((f) => ({ ...f, location: loc }))}
+                />
+              ))}
+            </View>
+
+            {standalone ? (
+              <>
+                <Text style={styles.label}>Hatırlatma Saati</Text>
+                <TimePicker
+                  hour={form.time.hour}
+                  minute={form.time.minute}
+                  onChange={(time) => setForm((f) => ({ ...f, time }))}
+                />
+                <RepeatSettings
+                  count={form.repeatCount}
+                  interval={form.repeatInterval}
+                  onChange={({ count, interval }) =>
+                    setForm((f) => ({ ...f, repeatCount: count, repeatInterval: interval }))
+                  }
+                />
+              </>
+            ) : (
+              <Text style={styles.info}>
+                Bu hatırlatıcı {LOCATION_LABELS[form.location]}'na bağlanacak: kendi bildirimi
+                susturulur, ilgili günde rutinin adım adım akışında yer alır.
+              </Text>
+            )}
 
             {!!error && <Text style={styles.error}>{error}</Text>}
           </ScrollView>
@@ -180,30 +216,8 @@ const styles = StyleSheet.create({
   },
   noteInput: { minHeight: 70, textAlignVertical: 'top' },
   wrap: { flexDirection: 'row', flexWrap: 'wrap' },
-  chip: {
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    backgroundColor: COLORS.surface,
-    marginRight: 8,
-    marginBottom: 8,
-  },
-  dayChip: {
-    width: 44,
-    paddingVertical: 8,
-    alignItems: 'center',
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    backgroundColor: COLORS.surface,
-    marginRight: 6,
-    marginBottom: 8,
-  },
-  chipOn: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
-  chipText: { fontSize: 13, color: COLORS.text },
-  chipTextOn: { color: '#FFFFFF', fontWeight: '600' },
+  dayChip: { width: 44, paddingHorizontal: 0, marginRight: 6 },
+  info: { marginTop: 14, fontSize: 13, color: COLORS.textSecondary, lineHeight: 19 },
   error: { color: COLORS.danger, marginTop: 12, fontSize: 13 },
   actions: { flexDirection: 'row', marginTop: 16 },
   btn: { flex: 1, paddingVertical: 14, borderRadius: 14, alignItems: 'center' },

@@ -1,0 +1,460 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Modal,
+  View,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  ScrollView,
+  Switch,
+  KeyboardAvoidingView,
+  Platform,
+  Alert,
+  StyleSheet,
+} from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { COLORS } from '../theme';
+import db from '../data/ingredientsDb.json';
+import TimePicker from './TimePicker';
+import Chip from './Chip';
+import RepeatSettings from './RepeatSettings';
+import {
+  DAY_LABELS,
+  GROUP_META,
+  LOCATION_LABELS,
+  isLinkedStep,
+  syncGroupSteps,
+  stepDaysText,
+  stepToConflictItem,
+  findConflictsAmong,
+} from '../utils/routineUtils';
+
+const emptyForm = { activeId: null, name: '', note: '', everyDay: true, days: [] };
+
+/** Sabah / Akşam rutini düzenleme modalı. */
+export default function GroupEditModal({ visible, group, routines, onClose, onSave }) {
+  const [draft, setDraft] = useState(null);
+  const [form, setForm] = useState(emptyForm);
+  const [error, setError] = useState('');
+
+  // Yalnızca açılışta ve rutin değiştiğinde doldur (arka plandaki bildirim güncellemeleri formu sıfırlamasın)
+  useEffect(() => {
+    if (!visible || !group) return;
+    setDraft({ ...group, steps: syncGroupSteps(group, routines) });
+    setForm(emptyForm);
+    setError('');
+  }, [visible, group?.id]);
+
+  if (!draft || !group) return null;
+  const meta = GROUP_META[group.id];
+  const routinesById = new Map(routines.map((r) => [r.id, r]));
+  const linkedIds = draft.steps.filter(isLinkedStep).map((s) => s.routineId);
+
+  const moveStep = (index, dir) =>
+    setDraft((d) => {
+      const steps = [...d.steps];
+      const j = index + dir;
+      if (j < 0 || j >= steps.length) return d;
+      [steps[index], steps[j]] = [steps[j], steps[index]];
+      return { ...d, steps };
+    });
+
+  // Kendi adımını siler; bağlı hatırlatıcıysa yalnızca bu rutinden bağlantısını kaldırır
+  const removeStep = (id) =>
+    setDraft((d) => ({ ...d, steps: d.steps.filter((s) => s.id !== id) }));
+
+  const toggleDay = (i) =>
+    setForm((f) => ({
+      ...f,
+      everyDay: false,
+      days: f.days.includes(i) ? f.days.filter((d) => d !== i) : [...f.days, i].sort(),
+    }));
+
+  const addStep = () => {
+    const active = db.actives.find((a) => a.id === form.activeId);
+    const name = form.name.trim() || active?.name || '';
+    if (!name) return setError('Bir aktif seç ya da adım adını yaz.');
+    if (!form.everyDay && form.days.length === 0) {
+      return setError('"Her gün"ü seç ya da en az bir gün işaretle.');
+    }
+    setError('');
+    const step = {
+      id: `${Date.now()}`,
+      activeId: active?.id ?? null,
+      category: active?.category ?? null,
+      name,
+      note: form.note.trim(),
+      everyDay: form.everyDay,
+      days: form.everyDay ? [] : form.days,
+    };
+    setDraft((d) => ({ ...d, steps: [...d.steps, step] }));
+    setForm(emptyForm);
+  };
+
+  const toggleLink = (routineId) =>
+    setDraft((d) => {
+      const exists = d.steps.some((s) => isLinkedStep(s) && s.routineId === routineId);
+      const steps = exists
+        ? d.steps.filter((s) => !(isLinkedStep(s) && s.routineId === routineId))
+        : [...d.steps, { id: `link:${routineId}`, type: 'linked', routineId }];
+      return { ...d, steps };
+    });
+
+  const save = () => {
+    const items = draft.steps
+      .map((s) => (isLinkedStep(s) ? routinesById.get(s.routineId) : stepToConflictItem(s)))
+      .filter(Boolean);
+    const conflicts = findConflictsAmong(items);
+    const doSave = () => onSave({ group: draft, linkedIds });
+    if (conflicts.length === 0) return doSave();
+    Alert.alert(
+      '⚠️ İçerik Çakışması',
+      `Bu rutinde aynı güne çakışan aktifler var:\n\n${conflicts
+        .map((c) => `• ${c.message}`)
+        .join('\n')}\n\nBu kombinasyon cildini tahriş edebilir. Yine de kaydetmek istiyor musun?`,
+      [
+        { text: 'Vazgeç', style: 'cancel' },
+        { text: 'Yine de Kaydet', style: 'destructive', onPress: doSave },
+      ]
+    );
+  };
+
+  return (
+    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
+      <KeyboardAvoidingView
+        style={styles.overlay}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        <View style={styles.sheet}>
+          <Text style={styles.title}>
+            {meta.emoji} {meta.short} Rutinini Düzenle
+          </Text>
+
+          <ScrollView
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+            contentContainerStyle={styles.scrollContent}
+          >
+            {/* Bildirim */}
+            <View style={styles.switchRow}>
+              <Text style={styles.switchLabel}>Bildirim</Text>
+              <Switch
+                value={draft.enabled}
+                onValueChange={(v) => setDraft((d) => ({ ...d, enabled: v }))}
+                trackColor={{ false: COLORS.border, true: COLORS.primary }}
+                thumbColor="#FFFFFF"
+              />
+            </View>
+
+            <Text style={styles.timeLabel}>Bildirim Saati</Text>
+            <TimePicker
+              hour={draft.hour}
+              minute={draft.minute}
+              onChange={({ hour, minute }) => setDraft((d) => ({ ...d, hour, minute }))}
+            />
+
+            <RepeatSettings
+              count={draft.repeatCount}
+              interval={draft.repeatInterval}
+              onChange={({ count, interval }) =>
+                setDraft((d) => ({ ...d, repeatCount: count, repeatInterval: interval }))
+              }
+            />
+
+            {/* Adımlar (kendi adımları + bağlı hatırlatıcılar tek sırada) */}
+            <Text style={styles.sectionTitle}>Rutin Adımları ({draft.steps.length})</Text>
+            {draft.steps.length === 0 && (
+              <Text style={styles.hint}>
+                Henüz adım yok. Aşağıdan yeni adım ekleyebilir veya bağımsız bir hatırlatıcı
+                bağlayabilirsin.
+              </Text>
+            )}
+            {draft.steps.map((s, i) => {
+              const linked = isLinkedStep(s);
+              const linkedRoutine = linked ? routinesById.get(s.routineId) : null;
+              if (linked && !linkedRoutine) return null;
+
+              const title = linked ? linkedRoutine.productName : s.name;
+              const daysLabel = linked ? stepDaysText(linkedRoutine) : stepDaysText(s);
+              const note = linked ? linkedRoutine.note : s.note;
+
+              return (
+                <View key={s.id} style={styles.stepRow}>
+                  <Text style={styles.stepIndex}>{i + 1}</Text>
+                  <View style={{ flex: 1, paddingRight: 8 }}>
+                    <View style={styles.stepTitleRow}>
+                      <Text style={styles.stepName} numberOfLines={2}>
+                        {title}
+                      </Text>
+                      {linked && (
+                        <View style={styles.linkedTag}>
+                          <Text style={styles.linkedTagText}>Bağlı</Text>
+                        </View>
+                      )}
+                    </View>
+                    <Text style={styles.stepMeta}>{daysLabel}</Text>
+                    {!!note && <Text style={styles.stepNote}>📝 {note}</Text>}
+                  </View>
+                  <TouchableOpacity onPress={() => moveStep(i, -1)} disabled={i === 0} hitSlop={6}>
+                    <Ionicons
+                      name="arrow-up"
+                      size={20}
+                      color={i === 0 ? COLORS.border : COLORS.primary}
+                    />
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={() => moveStep(i, 1)}
+                    disabled={i === draft.steps.length - 1}
+                    hitSlop={6}
+                    style={{ marginHorizontal: 10 }}
+                  >
+                    <Ionicons
+                      name="arrow-down"
+                      size={20}
+                      color={i === draft.steps.length - 1 ? COLORS.border : COLORS.primary}
+                    />
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={() => removeStep(s.id)}
+                    hitSlop={6}
+                    accessibilityLabel={linked ? 'Rutinden çıkar' : 'Adımı sil'}
+                  >
+                    <Ionicons
+                      name={linked ? 'close-circle-outline' : 'trash-outline'}
+                      size={20}
+                      color={COLORS.danger}
+                    />
+                  </TouchableOpacity>
+                </View>
+              );
+            })}
+
+            {/* Yeni adım */}
+            <View style={styles.addBox}>
+              <Text style={styles.addTitle}>Yeni Adım Ekle</Text>
+
+              <Text style={styles.label}>Aktif İçerik (isteğe bağlı)</Text>
+              <View style={styles.wrap}>
+                {db.actives.map((a) => (
+                  <Chip
+                    key={a.id}
+                    label={a.name}
+                    on={form.activeId === a.id}
+                    onPress={() =>
+                      setForm((f) => ({ ...f, activeId: f.activeId === a.id ? null : a.id }))
+                    }
+                  />
+                ))}
+              </View>
+
+              <Text style={styles.label}>Ürün / Adım Adı</Text>
+              <TextInput
+                style={styles.input}
+                placeholder="Ürün adı (isteğe bağlı)"
+                placeholderTextColor={COLORS.textSecondary}
+                value={form.name}
+                onChangeText={(t) => setForm((f) => ({ ...f, name: t }))}
+              />
+
+              <Text style={styles.label}>Kullanım Notu</Text>
+              <TextInput
+                style={[styles.input, styles.noteInput]}
+                placeholder="ör. Islak cilde sürme, 10 dk beklet"
+                placeholderTextColor={COLORS.textSecondary}
+                multiline
+                value={form.note}
+                onChangeText={(t) => setForm((f) => ({ ...f, note: t }))}
+              />
+
+              <Text style={styles.label}>Günler</Text>
+              <View style={styles.wrap}>
+                <Chip
+                  label="Her gün"
+                  on={form.everyDay}
+                  onPress={() => setForm((f) => ({ ...f, everyDay: true, days: [] }))}
+                />
+                {DAY_LABELS.map((d, i) => (
+                  <Chip
+                    key={d}
+                    label={d}
+                    on={!form.everyDay && form.days.includes(i)}
+                    onPress={() => toggleDay(i)}
+                    style={styles.dayChip}
+                  />
+                ))}
+              </View>
+
+              <TouchableOpacity style={styles.addBtn} onPress={addStep}>
+                <Text style={styles.addBtnText}>+ Adımı Ekle</Text>
+              </TouchableOpacity>
+            </View>
+
+            {/* Bağımsız hatırlatıcılar */}
+            <Text style={styles.sectionTitle}>Bağımsız Hatırlatıcıları Dahil Et</Text>
+            <Text style={styles.hint}>
+              Bağlanan hatırlatıcının kendi bildirimi susturulur ve yukarıdaki Rutin Adımları
+              listesinde sırasını ayarlayabilirsin.
+            </Text>
+            {routines.length === 0 && (
+              <Text style={styles.hint}>Henüz bağımsız hatırlatıcı yok.</Text>
+            )}
+            {routines.map((r) => {
+              const linked = linkedIds.includes(r.id);
+              const elsewhere =
+                !linked && r.location !== 'standalone' && r.location !== group.id;
+              return (
+                <View key={r.id} style={styles.linkRow}>
+                  <View style={{ flex: 1, paddingRight: 8 }}>
+                    <Text style={styles.stepName}>{r.productName}</Text>
+                    <Text style={styles.stepMeta}>
+                      {stepDaysText(r)}
+                      {elsewhere ? ` • şu an ${LOCATION_LABELS[r.location]} içinde` : ''}
+                    </Text>
+                  </View>
+                  <Chip
+                    label={linked ? 'Bağlı ✓' : 'Bağla'}
+                    on={linked}
+                    onPress={() => toggleLink(r.id)}
+                    style={{ marginRight: 0, marginBottom: 0 }}
+                  />
+                </View>
+              );
+            })}
+
+            {!!error && <Text style={styles.error}>{error}</Text>}
+          </ScrollView>
+
+          <View style={styles.actions}>
+            <TouchableOpacity style={[styles.btn, styles.btnGhost]} onPress={onClose}>
+              <Text style={styles.btnGhostText}>Vazgeç</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={[styles.btn, styles.btnPrimary]} onPress={save}>
+              <Text style={styles.btnPrimaryText}>Kaydet</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </KeyboardAvoidingView>
+    </Modal>
+  );
+}
+
+const styles = StyleSheet.create({
+  overlay: { flex: 1, backgroundColor: 'rgba(15,23,42,0.5)', justifyContent: 'flex-end' },
+  sheet: {
+    backgroundColor: COLORS.background,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    padding: 20,
+    maxHeight: '94%',
+  },
+  title: { fontSize: 20, fontWeight: '700', lineHeight: 28, color: COLORS.text, marginBottom: 12 },
+  scrollContent: { paddingTop: 6, paddingBottom: 16 },
+  switchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 4,
+    marginBottom: 4,
+  },
+  switchLabel: { fontSize: 15, fontWeight: '600', color: COLORS.text },
+  timeLabel: {
+    fontSize: 14,
+    fontWeight: '600',
+    lineHeight: 20,
+    color: COLORS.text,
+    marginTop: 14,
+    marginBottom: 12,
+    paddingTop: 2,
+  },
+  label: {
+    fontSize: 14,
+    fontWeight: '600',
+    lineHeight: 20,
+    color: COLORS.text,
+    marginTop: 14,
+    marginBottom: 8,
+  },
+  sectionTitle: { fontSize: 16, fontWeight: '700', color: COLORS.text, marginTop: 24, marginBottom: 6 },
+  hint: { fontSize: 13, color: COLORS.textSecondary, lineHeight: 19, marginBottom: 6 },
+  stepRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: COLORS.surface,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    padding: 10,
+    marginTop: 8,
+  },
+  stepIndex: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    textAlign: 'center',
+    lineHeight: 24,
+    marginRight: 10,
+    backgroundColor: COLORS.primaryLight,
+    color: COLORS.primary,
+    fontWeight: '700',
+    fontSize: 12,
+    overflow: 'hidden',
+  },
+  stepTitleRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap' },
+  stepName: { fontSize: 14, fontWeight: '600', color: COLORS.text, flexShrink: 1 },
+  linkedTag: {
+    marginLeft: 6,
+    backgroundColor: COLORS.primaryLight,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  linkedTagText: { fontSize: 10, fontWeight: '700', color: COLORS.primary },
+  stepMeta: { fontSize: 12, color: COLORS.textSecondary, marginTop: 2 },
+  stepNote: { fontSize: 12, color: COLORS.textSecondary, marginTop: 2 },
+  addBox: {
+    marginTop: 14,
+    backgroundColor: COLORS.surface,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    padding: 14,
+  },
+  addTitle: { fontSize: 15, fontWeight: '700', color: COLORS.text },
+  input: {
+    backgroundColor: COLORS.background,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 12,
+    padding: 12,
+    fontSize: 15,
+    color: COLORS.text,
+  },
+  noteInput: { minHeight: 60, textAlignVertical: 'top' },
+  wrap: { flexDirection: 'row', flexWrap: 'wrap' },
+  dayChip: { width: 44, paddingHorizontal: 0, marginRight: 6 },
+  addBtn: {
+    marginTop: 10,
+    backgroundColor: COLORS.primaryLight,
+    paddingVertical: 12,
+    borderRadius: 12,
+    alignItems: 'center',
+  },
+  addBtnText: { color: COLORS.primary, fontWeight: '700' },
+  linkRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: COLORS.surface,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    padding: 10,
+    marginTop: 8,
+  },
+  error: { color: COLORS.danger, marginTop: 12, fontSize: 13 },
+  actions: { flexDirection: 'row', marginTop: 16 },
+  btn: { flex: 1, paddingVertical: 14, borderRadius: 14, alignItems: 'center' },
+  btnGhost: { backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border, marginRight: 8 },
+  btnGhostText: { color: COLORS.textSecondary, fontWeight: '600' },
+  btnPrimary: { backgroundColor: COLORS.primary, marginLeft: 8 },
+  btnPrimaryText: { color: '#FFFFFF', fontWeight: '700' },
+});

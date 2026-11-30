@@ -2,10 +2,25 @@ import React from 'react';
 import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS } from '../theme';
-import { DAY_LABELS, formatTime, getActiveById } from '../utils/routineUtils';
+import {
+  DAY_LABELS,
+  GROUP_META,
+  formatTime,
+  getActiveById,
+} from '../utils/routineUtils';
 
-export default function RoutineCard({ routine, onEdit, onDelete }) {
+export default function RoutineCard({
+  routine,
+  scheduledToday,
+  doneToday,
+  onEdit,
+  onDelete,
+  onDone,
+  onSnooze,
+}) {
   const active = getActiveById(routine.activeId);
+  const linkedMeta = routine.location !== 'standalone' ? GROUP_META[routine.location] : null;
+  const showActions = !linkedMeta && !routine.paused;
 
   return (
     <View style={[styles.card, routine.paused && styles.cardPaused]}>
@@ -37,17 +52,61 @@ export default function RoutineCard({ routine, onEdit, onDelete }) {
         ))}
       </View>
 
-      <View style={styles.timeRow}>
-        <Ionicons name="time-outline" size={16} color={COLORS.textSecondary} />
-        <Text style={styles.time}>{formatTime(routine.hour, routine.minute)}</Text>
-        {routine.paused && (
-          <View style={styles.pausedBadge}>
-            <Text style={styles.pausedText}>SOS: Duraklatıldı</Text>
-          </View>
-        )}
-      </View>
+      {linkedMeta ? (
+        <View style={styles.linkedBadge}>
+          <Ionicons name={linkedMeta.icon} size={14} color={COLORS.primary} />
+          <Text style={styles.linkedText}>
+            {linkedMeta.short} rutininde • bildirim rutin saatinde gelir
+          </Text>
+        </View>
+      ) : (
+        <View style={styles.timeRow}>
+          <Ionicons name="time-outline" size={16} color={COLORS.textSecondary} />
+          <Text style={styles.time}>{formatTime(routine.hour, routine.minute)}</Text>
+          {routine.repeatCount > 0 && (
+            <Text style={styles.repeat}>
+              • Tekrar: {routine.repeatCount} kez / {routine.repeatInterval} dk
+            </Text>
+          )}
+          {routine.paused && (
+            <View style={styles.pausedBadge}>
+              <Text style={styles.pausedText}>SOS: Duraklatıldı</Text>
+            </View>
+          )}
+        </View>
+      )}
 
       {!!routine.note && <Text style={styles.note}>📝 {routine.note}</Text>}
+
+      {showActions &&
+        (!scheduledToday ? (
+          <Text style={styles.notToday}>Bugün planlı değil</Text>
+        ) : doneToday ? (
+          <View style={styles.actions}>
+            <TouchableOpacity
+              style={[styles.btn, styles.btnDone]}
+              onPress={() => onDone(routine)}
+              accessibilityRole="button"
+              accessibilityState={{ selected: true }}
+            >
+              <Text style={styles.btnDoneText}>✓ Yapıldı</Text>
+            </TouchableOpacity>
+          </View>
+        ) : (
+          <View style={styles.actions}>
+            <TouchableOpacity
+              style={[styles.btn, styles.btnPrimary]}
+              onPress={() => onDone(routine)}
+              accessibilityRole="button"
+              accessibilityState={{ selected: false }}
+            >
+              <Text style={styles.btnPrimaryText}>✓ Yaptım</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={[styles.btn, styles.btnGhost]} onPress={() => onSnooze(routine)}>
+              <Text style={styles.btnGhostText}>+15 dk Ertele</Text>
+            </TouchableOpacity>
+          </View>
+        ))}
     </View>
   );
 }
@@ -77,8 +136,20 @@ const styles = StyleSheet.create({
   dayBadgeOn: { backgroundColor: COLORS.primary },
   dayText: { fontSize: 12, color: COLORS.textSecondary },
   dayTextOn: { color: '#FFFFFF', fontWeight: '600' },
-  timeRow: { flexDirection: 'row', alignItems: 'center', marginTop: 8 },
+  timeRow: { flexDirection: 'row', alignItems: 'center', marginTop: 8, flexWrap: 'wrap' },
   time: { marginLeft: 6, fontSize: 14, fontWeight: '600', color: COLORS.text },
+  repeat: { marginLeft: 8, fontSize: 12, color: COLORS.textSecondary },
+  linkedBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    marginTop: 8,
+    backgroundColor: COLORS.primaryLight,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 10,
+  },
+  linkedText: { marginLeft: 6, fontSize: 12, color: COLORS.primary, fontWeight: '600' },
   pausedBadge: {
     marginLeft: 10,
     backgroundColor: COLORS.warningLight,
@@ -88,4 +159,17 @@ const styles = StyleSheet.create({
   },
   pausedText: { fontSize: 11, color: COLORS.warning, fontWeight: '600' },
   note: { marginTop: 8, fontSize: 13, color: COLORS.textSecondary, lineHeight: 18 },
+  notToday: { marginTop: 10, fontSize: 12, color: COLORS.textSecondary },
+  actions: { flexDirection: 'row', marginTop: 12 },
+  btn: { flex: 1, paddingVertical: 10, borderRadius: 12, alignItems: 'center' },
+  btnDone: {
+    backgroundColor: COLORS.primaryLight,
+    borderWidth: 1,
+    borderColor: COLORS.primary,
+  },
+  btnDoneText: { color: COLORS.primary, fontWeight: '700' },
+  btnPrimary: { backgroundColor: COLORS.primary, marginRight: 8 },
+  btnPrimaryText: { color: '#FFFFFF', fontWeight: '700' },
+  btnGhost: { backgroundColor: COLORS.primaryLight, marginLeft: 8 },
+  btnGhostText: { color: COLORS.primary, fontWeight: '700' },
 });

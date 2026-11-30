@@ -1,26 +1,113 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { View, Text, TextInput, ScrollView, StyleSheet } from 'react-native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  View,
+  Text,
+  TextInput,
+  ScrollView,
+  TouchableOpacity,
+  StyleSheet,
+} from 'react-native';
 import { COLORS } from '../theme';
 
 const ITEM_H = 40;
-const VISIBLE = 5;
+const VISIBLE = 3; // Üstte 1, ortada seçili 1, altta 1
 const PAD = ITEM_H * ((VISIBLE - 1) / 2);
+const LOOPS = 5;
+const MID = Math.floor(LOOPS / 2);
 
 const pad2 = (n) => String(n).padStart(2, '0');
 
-/** Kaydırmalı çark: seçili değer ortadaki çizgide durur. */
+/** 3 satırlı, döngüsel (sonsuz) kaydırmalı çark. */
 function Wheel({ count, value, onChange }) {
   const ref = useRef(null);
-  const items = Array.from({ length: count }, (_, i) => i);
+  const initializedRef = useRef(false);
+  const isMomentumRef = useRef(false);
+  const dragTimerRef = useRef(null);
+  const lastEmittedRef = useRef(value);
 
+  const items = useMemo(
+    () => Array.from({ length: count * LOOPS }, (_, idx) => idx % count),
+    [count]
+  );
+
+  const middleY = (v) => (MID * count + v) * ITEM_H;
+
+  // Dışarıdan (klavye girişi veya ilk açılış) değer değişince orta bloğa hizala
   useEffect(() => {
-    ref.current?.scrollTo({ y: value * ITEM_H, animated: false });
-  }, [value]);
+    if (value === lastEmittedRef.current && initializedRef.current) return;
+    lastEmittedRef.current = value;
+    ref.current?.scrollTo({ y: middleY(value), animated: false });
+  }, [value, count]);
 
-  const onEnd = (e) => {
-    const idx = Math.round(e.nativeEvent.contentOffset.y / ITEM_H);
-    const clamped = Math.max(0, Math.min(count - 1, idx));
-    if (clamped !== value) onChange(clamped);
+  useEffect(
+    () => () => {
+      if (dragTimerRef.current) clearTimeout(dragTimerRef.current);
+    },
+    []
+  );
+
+  const settle = (y) => {
+    const maxIdx = count * LOOPS - 1;
+    const rawIdx = Math.round(y / ITEM_H);
+    const clampedIdx = Math.max(0, Math.min(maxIdx, rawIdx));
+    const nextVal = ((clampedIdx % count) + count) % count;
+    const targetIdx = MID * count + nextVal;
+
+    // Orta bloğun dışındaysak veya tam hizada değilsek sessizce ortaya zıplat
+    if (clampedIdx !== targetIdx || Math.abs(y - clampedIdx * ITEM_H) > 0.5) {
+      ref.current?.scrollTo({ y: targetIdx * ITEM_H, animated: false });
+    }
+    if (nextVal !== value) {
+      lastEmittedRef.current = nextVal;
+      onChange(nextVal);
+    }
+  };
+
+  const handleContentSizeChange = () => {
+    if (initializedRef.current) return;
+    initializedRef.current = true;
+    ref.current?.scrollTo({ y: middleY(value), animated: false });
+  };
+
+  const handleScrollBeginDrag = () => {
+    if (dragTimerRef.current) {
+      clearTimeout(dragTimerRef.current);
+      dragTimerRef.current = null;
+    }
+  };
+
+  const handleMomentumBegin = () => {
+    isMomentumRef.current = true;
+    if (dragTimerRef.current) {
+      clearTimeout(dragTimerRef.current);
+      dragTimerRef.current = null;
+    }
+  };
+
+  const handleScrollEndDrag = (e) => {
+    const y = e.nativeEvent.contentOffset.y;
+    if (dragTimerRef.current) clearTimeout(dragTimerRef.current);
+    // Momentum başlamazsa (yavaş bırakma) kısa süre sonra konumlandır
+    dragTimerRef.current = setTimeout(() => {
+      dragTimerRef.current = null;
+      if (!isMomentumRef.current) settle(y);
+    }, 80);
+  };
+
+  const handleMomentumEnd = (e) => {
+    isMomentumRef.current = false;
+    if (dragTimerRef.current) {
+      clearTimeout(dragTimerRef.current);
+      dragTimerRef.current = null;
+    }
+    settle(e.nativeEvent.contentOffset.y);
+  };
+
+  const handlePressItem = (val) => {
+    if (val === value) return;
+    lastEmittedRef.current = val;
+    ref.current?.scrollTo({ y: middleY(val), animated: false });
+    onChange(val);
   };
 
   return (
@@ -32,15 +119,23 @@ function Wheel({ count, value, onChange }) {
         snapToInterval={ITEM_H}
         decelerationRate="fast"
         nestedScrollEnabled
-        contentOffset={{ x: 0, y: value * ITEM_H }}
+        contentOffset={{ x: 0, y: middleY(value) }}
         contentContainerStyle={{ paddingVertical: PAD }}
-        onMomentumScrollEnd={onEnd}
-        onScrollEndDrag={onEnd}
+        onContentSizeChange={handleContentSizeChange}
+        onScrollBeginDrag={handleScrollBeginDrag}
+        onMomentumScrollBegin={handleMomentumBegin}
+        onScrollEndDrag={handleScrollEndDrag}
+        onMomentumScrollEnd={handleMomentumEnd}
       >
-        {items.map((i) => (
-          <View key={i} style={styles.item}>
-            <Text style={[styles.itemText, i === value && styles.itemTextOn]}>{pad2(i)}</Text>
-          </View>
+        {items.map((val, idx) => (
+          <TouchableOpacity
+            key={idx}
+            activeOpacity={0.7}
+            style={styles.item}
+            onPress={() => handlePressItem(val)}
+          >
+            <Text style={[styles.itemText, val === value && styles.itemTextOn]}>{pad2(val)}</Text>
+          </TouchableOpacity>
         ))}
       </ScrollView>
     </View>
@@ -92,7 +187,7 @@ function NumberInput({ value, max, onChange }) {
 /** Harici kütüphanesiz saat/dakika seçici: kaydır veya klavyeyle yaz. */
 export default function TimePicker({ hour, minute, onChange }) {
   return (
-    <View>
+    <View style={styles.root}>
       <View style={styles.row}>
         <NumberInput value={hour} max={23} onChange={(h) => onChange({ hour: h, minute })} />
         <Text style={styles.colon}>:</Text>
@@ -109,6 +204,7 @@ export default function TimePicker({ hour, minute, onChange }) {
 }
 
 const styles = StyleSheet.create({
+  root: { paddingTop: 4 },
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
   colon: { fontSize: 28, fontWeight: '700', color: COLORS.text, marginHorizontal: 10 },
   input: {

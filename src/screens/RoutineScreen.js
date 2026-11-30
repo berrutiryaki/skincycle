@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -10,68 +10,225 @@ import {
 } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import { COLORS } from '../theme';
-import { getRoutines, saveRoutines, getSosMode, saveSosMode } from '../services/storageService';
 import {
-  scheduleRoutineNotifications,
+  getRoutines,
+  saveRoutines,
+  getSosMode,
+  saveSosMode,
+  getGroups,
+  saveGroups,
+  createDefaultGroups,
+  getCompletionLogs,
+  addCompletionEntries,
+  replaceGroupCompletionEntries,
+  removeCompletionEntry,
+} from '../services/storageService';
+import {
+  syncAllNotifications,
   cancelNotifications,
-  applySosMode,
+  cancelBackupsForDate,
+  cancelRoutineNotifications,
+  snoozeRoutine,
+  subscribeToGroupTaps,
 } from '../services/notificationService';
-import { findConflicts } from '../utils/routineUtils';
+import {
+  GROUP_IDS,
+  findConflicts,
+  getStepsForDay,
+  getTodayIndex,
+  isGroupDoneOn,
+  isLinkedStep,
+  isRoutineDoneOn,
+  normalizeRoutine,
+  reconcileGroups,
+  stepToConflictItem,
+  toDateKey,
+} from '../utils/routineUtils';
 import RoutineCard from '../components/RoutineCard';
 import AddRoutineModal from '../components/AddRoutineModal';
+import WeekStrip from '../components/WeekStrip';
+import GroupCard from '../components/GroupCard';
+import GroupEditModal from '../components/GroupEditModal';
+import RoutineRunnerModal from '../components/RoutineRunnerModal';
+
+const SYNC_INTERVAL_MS = 30 * 60 * 1000;
+let lastSyncAt = 0;
+
+// Bildirim senkronları art arda çalışırsa birbirini ezmesin diye sıraya alınır
+let syncQueue = Promise.resolve();
+const enqueue = (task) => {
+  const run = syncQueue.then(task);
+  syncQueue = run.catch(() => {});
+  return run;
+};
+
+const loadAll = async () => {
+  const [routines, groups, sosActive, logs] = await Promise.all([
+    getRoutines(),
+    getGroups(),
+    getSosMode(),
+    getCompletionLogs(),
+  ]);
+  const normalized = routines.map(normalizeRoutine);
+  return {
+    routines: normalized,
+    groups: reconcileGroups(groups, normalized),
+    sosActive,
+    logs,
+  };
+};
+
+/** Senkron sonucundaki bildirim kimliklerini güncel verinin üstüne işler. */
+const mergeSync = (cur, res) => {
+  const byId = new Map(res.routines.map((r) => [r.id, r]));
+  const groups = { ...cur.groups };
+  GROUP_IDS.forEach((id) => {
+    const s = res.groups[id];
+    if (s && groups[id]) {
+      groups[id] = { ...groups[id], notificationIds: s.notificationIds, backupIds: s.backupIds };
+    }
+  });
+  return {
+    ...cur,
+    groups,
+    routines: cur.routines.map((r) => {
+      const s = byId.get(r.id);
+      return s
+        ? {
+            ...r,
+            notificationIds: s.notificationIds,
+            backupIds: s.backupIds,
+            snoozeId: s.snoozeId,
+            paused: s.paused,
+          }
+        : r;
+    }),
+  };
+};
 
 export default function RoutineScreen() {
-  const [routines, setRoutines] = useState([]);
-  const [sosActive, setSosActive] = useState(false);
+  const [data, setData] = useState({
+    routines: [],
+    groups: createDefaultGroups(),
+    sosActive: false,
+    logs: {},
+  });
+  const dataRef = useRef(data);
+
   const [modalVisible, setModalVisible] = useState(false);
   const [editingRoutine, setEditingRoutine] = useState(null);
+  const [editingGroupId, setEditingGroupId] = useState(null);
+  const [runner, setRunner] = useState({ visible: false, group: null, steps: [], sosSkipped: [] });
+
+  const { routines, groups, sosActive, logs } = data;
+
+  /* ------------------------- Durum yönetimi ------------------------- */
+
+  const commit = (next) => {
+    dataRef.current = next;
+    setData(next);
+  };
+
+  const runSync = () =>
+    enqueue(async () => {
+      const res = await syncAllNotifications(dataRef.current);
+      const merged = mergeSync(dataRef.current, res);
+      commit(merged);
+      await Promise.all([saveRoutines(merged.routines), saveGroups(merged.groups)]);
+      lastSyncAt = Date.now();
+    }).catch((e) => console.warn('Bildirim senkronu başarısız:', e));
+
+  const update = async (next, { sync = true } = {}) => {
+    commit(next);
+    await Promise.all([saveRoutines(next.routines), saveGroups(next.groups)]);
+    if (sync) runSync();
+  };
 
   useFocusEffect(
     useCallback(() => {
+      let alive = true;
       (async () => {
-        setRoutines(await getRoutines());
-        setSosActive(await getSosMode());
+        const loaded = await loadAll();
+        if (!alive) return;
+        commit(loaded);
+        if (Date.now() - lastSyncAt > SYNC_INTERVAL_MS) runSync();
       })();
+      return () => {
+        alive = false;
+      };
     }, [])
   );
 
-  const persist = async (next) => {
-    setRoutines(next);
-    await saveRoutines(next);
+  /* ------------------------ Rutin akışı (Başlat) ------------------------ */
+
+  const openRunner = async (groupId) => {
+    const [gs, rs, sos] = await Promise.all([getGroups(), getRoutines(), getSosMode()]);
+    const group = gs[groupId];
+    if (!group) return;
+    const { steps, sosSkipped } = getStepsForDay(
+      group,
+      rs.map(normalizeRoutine),
+      getTodayIndex(),
+      sos
+    );
+    setRunner({ visible: true, group, steps, sosSkipped });
   };
+
+  // Bildirime dokunulunca (data.groupId) akışı aç
+  const openRunnerRef = useRef(openRunner);
+  openRunnerRef.current = openRunner;
+  useEffect(() => subscribeToGroupTaps((groupId) => openRunnerRef.current(groupId)), []);
+
+  const completeRunner = async (results) => {
+    const groupId = runner.group.id;
+    const todayKey = toDateKey();
+    const entries = results.map(({ step, status }) => ({
+      id: step.key,
+      label: step.name,
+      groupId,
+      status,
+    }));
+    const nextLogs = await replaceGroupCompletionEntries(todayKey, groupId, entries);
+    const cur = dataRef.current;
+    // Bugünün kalan yedek (tekrar) bildirimlerini iptal et
+    const backupIds = await cancelBackupsForDate(cur.groups[groupId].backupIds, todayKey);
+    await update(
+      {
+        ...cur,
+        logs: nextLogs,
+        groups: { ...cur.groups, [groupId]: { ...cur.groups[groupId], backupIds } },
+      },
+      { sync: false }
+    );
+  };
+
+  /* --------------------------- SOS modu --------------------------- */
 
   const toggleSos = async (value) => {
-    setSosActive(value);
     await saveSosMode(value);
-    const updated = await applySosMode(routines, value);
-    await persist(updated);
+    await update({ ...dataRef.current, sosActive: value });
   };
 
-  const saveRoutine = async (data) => {
-    const sosPaused = sosActive && data.category === 'active';
+  /* ----------------------- Sabah / Akşam düzenleme ----------------------- */
 
-    if (editingRoutine) {
-      await cancelNotifications(editingRoutine.notificationIds);
-      const updated = {
-        ...editingRoutine,
-        ...data,
-        paused: sosPaused,
-        notificationIds: [],
-      };
-      if (!sosPaused) updated.notificationIds = await scheduleRoutineNotifications(updated);
-      await persist(routines.map((r) => (r.id === updated.id ? updated : r)));
-    } else {
-      const routine = {
-        ...data,
-        id: Date.now().toString(),
-        paused: sosPaused,
-        notificationIds: [],
-      };
-      if (!sosPaused) routine.notificationIds = await scheduleRoutineNotifications(routine);
-      await persist([...routines, routine]);
-    }
-    closeModal();
+  const toggleGroup = (id, value) => {
+    const cur = dataRef.current;
+    update({ ...cur, groups: { ...cur.groups, [id]: { ...cur.groups[id], enabled: value } } });
   };
+
+  const saveGroupEdit = async ({ group, linkedIds }) => {
+    const cur = dataRef.current;
+    const nextRoutines = cur.routines.map((r) => {
+      if (linkedIds.includes(r.id)) return { ...r, location: group.id };
+      if (r.location === group.id) return { ...r, location: 'standalone' };
+      return r;
+    });
+    const nextGroups = reconcileGroups({ ...cur.groups, [group.id]: group }, nextRoutines);
+    setEditingGroupId(null);
+    await update({ ...cur, routines: nextRoutines, groups: nextGroups });
+  };
+
+  /* ---------------------- Bağımsız hatırlatıcılar ---------------------- */
 
   const closeModal = () => {
     setModalVisible(false);
@@ -83,10 +240,32 @@ export default function RoutineScreen() {
     setModalVisible(true);
   };
 
-  const handleSubmit = (data) => {
-    const conflicts = findConflicts(data, routines, editingRoutine?.id ?? null);
+  const saveRoutine = async (form) => {
+    const cur = dataRef.current;
+    let nextRoutines;
+    if (editingRoutine) {
+      nextRoutines = cur.routines.map((r) => (r.id === editingRoutine.id ? { ...r, ...form } : r));
+    } else {
+      nextRoutines = [
+        ...cur.routines,
+        normalizeRoutine({ ...form, id: Date.now().toString() }),
+      ];
+    }
+    const nextGroups = reconcileGroups(cur.groups, nextRoutines);
+    closeModal();
+    await update({ ...cur, routines: nextRoutines, groups: nextGroups });
+  };
+
+  const handleSubmit = (form) => {
+    const cur = dataRef.current;
+    const group = form.location !== 'standalone' ? cur.groups[form.location] : null;
+    const ownSteps = group
+      ? group.steps.filter((s) => !isLinkedStep(s)).map(stepToConflictItem)
+      : [];
+    const existing = [...cur.routines, ...ownSteps];
+    const conflicts = findConflicts(form, existing, editingRoutine?.id ?? null);
     if (conflicts.length === 0) {
-      saveRoutine(data);
+      saveRoutine(form);
       return;
     }
     Alert.alert(
@@ -96,7 +275,7 @@ export default function RoutineScreen() {
         .join('\n')}\n\nBu kombinasyon cildini tahriş edebilir. Yine de kaydetmek istiyor musun?`,
       [
         { text: 'Vazgeç', style: 'cancel' },
-        { text: 'Yine de Kaydet', style: 'destructive', onPress: () => saveRoutine(data) },
+        { text: 'Yine de Kaydet', style: 'destructive', onPress: () => saveRoutine(form) },
       ]
     );
   };
@@ -108,15 +287,76 @@ export default function RoutineScreen() {
         text: 'Sil',
         style: 'destructive',
         onPress: async () => {
-          await cancelNotifications(routine.notificationIds);
-          await persist(routines.filter((r) => r.id !== routine.id));
+          await cancelRoutineNotifications(routine);
+          const cur = dataRef.current;
+          const nextRoutines = cur.routines.filter((r) => r.id !== routine.id);
+          const nextGroups = reconcileGroups(cur.groups, nextRoutines);
+          await update({ ...cur, routines: nextRoutines, groups: nextGroups });
         },
       },
     ]);
   };
 
-  return (
-    <View style={styles.container}>
+  // ✓ Yaptım / ✓ Yapıldı (toggle):
+  // İşaretli değilse geçmişe işleyip bugünün yedek/erteleme bildirimlerini iptal eder;
+  // işaretliyse geçmişten kaldırıp bildirimleri yeniden senkronize eder.
+  const toggleDone = async (routine) => {
+    const todayKey = toDateKey();
+    const cur = dataRef.current;
+    const entryId = `routine:${routine.id}`;
+
+    if (isRoutineDoneOn(cur.logs, todayKey, routine.id)) {
+      const nextLogs = await removeCompletionEntry(todayKey, entryId);
+      await update({ ...dataRef.current, logs: nextLogs }, { sync: true });
+      return;
+    }
+
+    const nextLogs = await addCompletionEntries(todayKey, [
+      { id: entryId, label: routine.productName, groupId: null, status: 'done' },
+    ]);
+    const backupIds = await cancelBackupsForDate(routine.backupIds, todayKey);
+    if (routine.snoozeId) await cancelNotifications([routine.snoozeId]);
+    const latest = dataRef.current;
+    await update(
+      {
+        ...latest,
+        logs: nextLogs,
+        routines: latest.routines.map((r) =>
+          r.id === routine.id ? { ...r, backupIds, snoozeId: null } : r
+        ),
+      },
+      { sync: false }
+    );
+  };
+
+  // +15 dk Ertele: tek seferlik bildirim kur
+  const snooze = async (routine) => {
+    const id = await snoozeRoutine(routine);
+    if (!id) {
+      Alert.alert('Bildirim Kurulamadı', 'Erteleme için bildirim izni vermen gerekiyor.');
+      return;
+    }
+    const cur = dataRef.current;
+    await update(
+      {
+        ...cur,
+        routines: cur.routines.map((r) => (r.id === routine.id ? { ...r, snoozeId: id } : r)),
+      },
+      { sync: false }
+    );
+    Alert.alert('Ertelendi ⏰', `"${routine.productName}" 15 dakika sonra tekrar hatırlatılacak.`);
+  };
+
+  /* ------------------------------ Arayüz ------------------------------ */
+
+  const todayIdx = getTodayIndex();
+  const todayKey = toDateKey();
+  const editingGroup = editingGroupId ? groups[editingGroupId] : null;
+
+  const header = (
+    <View>
+      <WeekStrip logs={logs} />
+
       <View style={[styles.sosCard, sosActive && styles.sosCardOn]}>
         <View style={{ flex: 1, paddingRight: 12 }}>
           <Text style={styles.sosTitle}>SOS Bariyer Onarım Modu</Text>
@@ -134,11 +374,46 @@ export default function RoutineScreen() {
         />
       </View>
 
+      {GROUP_IDS.map((id) => {
+        const group = groups[id];
+        const info = getStepsForDay(group, routines, todayIdx, sosActive);
+        return (
+          <GroupCard
+            key={id}
+            group={group}
+            stepCount={info.steps.length}
+            skippedCount={info.sosSkipped.length}
+            doneToday={isGroupDoneOn(logs, todayKey, id)}
+            onToggle={(v) => toggleGroup(id, v)}
+            onStart={() => openRunner(id)}
+            onEdit={() => setEditingGroupId(id)}
+          />
+        );
+      })}
+
+      <Text style={styles.sectionTitle}>Bağımsız Hatırlatıcılar</Text>
+    </View>
+  );
+
+  return (
+    <View style={styles.container}>
       <FlatList
         data={routines}
         keyExtractor={(item) => item.id}
-        renderItem={({ item }) => <RoutineCard routine={item} onEdit={openEdit} onDelete={deleteRoutine} />}
+        ListHeaderComponent={header}
+        renderItem={({ item }) => (
+          <RoutineCard
+            routine={item}
+            scheduledToday={item.days.includes(todayIdx)}
+            doneToday={isRoutineDoneOn(logs, todayKey, item.id)}
+            onEdit={openEdit}
+            onDelete={deleteRoutine}
+            onDone={toggleDone}
+            onSnooze={snooze}
+          />
+        )}
         contentContainerStyle={{ paddingBottom: 90 }}
+        showsVerticalScrollIndicator={false}
         ListEmptyComponent={
           <View style={styles.empty}>
             <Text style={styles.emptyText}>Henüz rutin eklemedin. Başlamak için aşağıdaki butonu kullan.</Text>
@@ -156,6 +431,23 @@ export default function RoutineScreen() {
         onClose={closeModal}
         onSubmit={handleSubmit}
       />
+
+      <GroupEditModal
+        visible={!!editingGroup}
+        group={editingGroup}
+        routines={routines}
+        onClose={() => setEditingGroupId(null)}
+        onSave={saveGroupEdit}
+      />
+
+      <RoutineRunnerModal
+        visible={runner.visible}
+        group={runner.group}
+        steps={runner.steps}
+        sosSkipped={runner.sosSkipped}
+        onClose={() => setRunner((r) => ({ ...r, visible: false }))}
+        onComplete={completeRunner}
+      />
     </View>
   );
 }
@@ -170,11 +462,12 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: COLORS.border,
     padding: 16,
-    marginBottom: 16,
+    marginBottom: 12,
   },
   sosCardOn: { backgroundColor: COLORS.dangerLight, borderColor: COLORS.danger },
   sosTitle: { fontSize: 16, fontWeight: '700', color: COLORS.text },
   sosDesc: { fontSize: 13, color: COLORS.textSecondary, marginTop: 4, lineHeight: 18 },
+  sectionTitle: { fontSize: 16, fontWeight: '700', color: COLORS.text, marginTop: 8, marginBottom: 10 },
   empty: { padding: 24, alignItems: 'center' },
   emptyText: { color: COLORS.textSecondary, textAlign: 'center', lineHeight: 20 },
   fab: {
