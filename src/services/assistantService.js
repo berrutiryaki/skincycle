@@ -1,4 +1,10 @@
-import { getGroups, getRoutines, getSosMode } from './storageService';
+import {
+  getGroups,
+  getRoutines,
+  getSosMode,
+  getSkinProfile,
+  getUserProducts,
+} from './storageService';
 import {
   ALL_DAYS,
   formatTime,
@@ -133,10 +139,12 @@ const sanitizeNote = (note) => {
 
 const buildRoutineContext = async () => {
   try {
-    const [groups, rawRoutines, sosActive] = await Promise.all([
+    const [groups, rawRoutines, sosActive, skinProfile, userProducts] = await Promise.all([
       getGroups(),
       getRoutines(),
       getSosMode(),
+      getSkinProfile(),
+      getUserProducts(),
     ]);
     const routines = rawRoutines.map(normalizeRoutine);
     const byId = new Map(routines.map((r) => [r.id, r]));
@@ -175,15 +183,51 @@ const buildRoutineContext = async () => {
             )
             .join('; ');
 
+    const contextLines = [
+      'KULLANICININ GÜNCEL RUTİN BİLGİSİ:',
+      `- SOS Bariyer Onarım Modu: ${sosActive ? 'AÇIK (aktif içerikler geçici olarak duraklatıldı)' : 'Kapalı'}`,
+      `- ${formatGroup(groups.morning)}`,
+      `- ${formatGroup(groups.evening)}`,
+      `- Bağımsız Hatırlatıcılar: ${standaloneText}`,
+    ];
+
+    const hasSkinProfile =
+      !!skinProfile?.skinType ||
+      (skinProfile?.concerns?.length || 0) > 0 ||
+      !!String(skinProfile?.notes ?? '').trim();
+    if (hasSkinProfile) {
+      contextLines.push('');
+      contextLines.push('KULLANICININ CİLT PROFİLİ:');
+      if (skinProfile.skinType) contextLines.push(`- Cilt tipi: ${skinProfile.skinType}`);
+      if (skinProfile.concerns.length > 0) {
+        contextLines.push(`- Hassasiyetler / hedefler: ${skinProfile.concerns.join(', ')}`);
+      }
+      if (skinProfile.notes.trim()) {
+        contextLines.push(`- Kişisel not: ${skinProfile.notes.trim()}`);
+      }
+    }
+
+    if (userProducts.length > 0) {
+      const formatProd = (p) => {
+        const statusLabel = p.status === 'active' ? 'Aktif' : 'Pasif';
+        const notePart = p.note ? ` - not: ${p.note}` : '';
+        return `${p.name} (${p.category}, ${statusLabel}${notePart})`;
+      };
+      const activeProds = userProducts.filter((p) => p.status === 'active').slice(0, 15);
+      const passiveProds = userProducts.filter((p) => p.status === 'passive').slice(0, 15);
+      contextLines.push('');
+      contextLines.push('KULLANICININ ÜRÜN ENVANTERİ:');
+      if (activeProds.length > 0) {
+        contextLines.push(`- Aktif ürünler: ${activeProds.map(formatProd).join('; ')}`);
+      }
+      if (passiveProds.length > 0) {
+        contextLines.push(`- Pasif / bıraktığı ürünler: ${passiveProds.map(formatProd).join('; ')}`);
+      }
+    }
+
     return {
       routines,
-      contextText: [
-        'KULLANICININ GÜNCEL RUTİN BİLGİSİ:',
-        `- SOS Bariyer Onarım Modu: ${sosActive ? 'AÇIK (aktif içerikler geçici olarak duraklatıldı)' : 'Kapalı'}`,
-        `- ${formatGroup(groups.morning)}`,
-        `- ${formatGroup(groups.evening)}`,
-        `- Bağımsız Hatırlatıcılar: ${standaloneText}`,
-      ].join('\n'),
+      contextText: contextLines.join('\n'),
     };
   } catch (e) {
     console.warn('Rutin bağlamı okunamadı:', e);

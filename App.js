@@ -7,6 +7,7 @@ import { Ionicons } from '@expo/vector-icons';
 import RoutineScreen from './src/screens/RoutineScreen';
 import ScannerScreen from './src/screens/ScannerScreen';
 import AssistantScreen from './src/screens/AssistantScreen';
+import ProfileScreen from './src/screens/ProfileScreen';
 import { COLORS } from './src/theme';
 
 const Tab = createBottomTabNavigator();
@@ -44,6 +45,8 @@ export default function App() {
                 iconName = focused ? 'scan' : 'scan-outline';
               } else if (route.name === 'Cilt Asistanı') {
                 iconName = focused ? 'chatbubbles' : 'chatbubbles-outline';
+              } else if (route.name === 'Profil') {
+                iconName = focused ? 'person' : 'person-outline';
               }
               return <Ionicons name={iconName} size={size} color={color} />;
             },
@@ -52,6 +55,7 @@ export default function App() {
           <Tab.Screen name="Rutinlerim" component={RoutineScreen} />
           <Tab.Screen name="İçerik Tara" component={ScannerScreen} />
           <Tab.Screen name="Cilt Asistanı" component={AssistantScreen} />
+          <Tab.Screen name="Profil" component={ProfileScreen} />
         </Tab.Navigator>
       </NavigationContainer>
     </SafeAreaProvider>

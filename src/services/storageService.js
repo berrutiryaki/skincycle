@@ -452,3 +452,139 @@ export const deleteScanHistoryItem = async (id) => {
   }
   return next;
 };
+
+
+export const clearScanHistory = async () => {
+  try {
+    await AsyncStorage.removeItem(SCAN_HISTORY_KEY);
+  } catch (e) {
+    console.error('Tarama geçmişi temizlenemedi:', e);
+  }
+};
+
+/* ----------------------------- Cilt profili ----------------------------- */
+
+const SKIN_PROFILE_KEY = '@skincycle_skin_profile_v1';
+const VALID_SKIN_TYPES = ['Yağlı', 'Kuru', 'Karma', 'Normal'];
+
+export const createDefaultSkinProfile = () => ({
+  skinType: null,
+  concerns: [],
+  notes: '',
+});
+
+export const getSkinProfile = async () => {
+  const fallback = createDefaultSkinProfile();
+  try {
+    const json = await AsyncStorage.getItem(SKIN_PROFILE_KEY);
+    if (!json) return fallback;
+    const parsed = JSON.parse(json);
+    return {
+      skinType: VALID_SKIN_TYPES.includes(parsed?.skinType) ? parsed.skinType : null,
+      concerns: Array.isArray(parsed?.concerns) ? parsed.concerns.map(String) : [],
+      notes: String(parsed?.notes ?? ''),
+    };
+  } catch (e) {
+    console.error('Cilt profili okunamadı:', e);
+    return fallback;
+  }
+};
+
+export const saveSkinProfile = async (profile) => {
+  const clean = {
+    skinType: VALID_SKIN_TYPES.includes(profile?.skinType) ? profile.skinType : null,
+    concerns: Array.isArray(profile?.concerns) ? profile.concerns.map(String) : [],
+    notes: String(profile?.notes ?? ''),
+  };
+  try {
+    await AsyncStorage.setItem(SKIN_PROFILE_KEY, JSON.stringify(clean));
+  } catch (e) {
+    console.error('Cilt profili kaydedilemedi:', e);
+  }
+  return clean;
+};
+
+/* ------------------------------ Ürünlerim ------------------------------ */
+
+const USER_PRODUCTS_KEY = '@skincycle_user_products_v1';
+
+/** Base64 görsel kesinlikle saklanmaz; yalnızca yerel dosya URI'si tutulur. */
+const sanitizeProduct = (p) => {
+  const rawUri =
+    typeof p?.imageUri === 'string' && p.imageUri.trim() && !p.imageUri.startsWith('data:')
+      ? p.imageUri.trim()
+      : null;
+  return {
+    id: String(p?.id || `prod_${Date.now()}`),
+    name: String(p?.name || 'Ürün').trim(),
+    category: String(p?.category || 'Diğer'),
+    status: p?.status === 'passive' ? 'passive' : 'active',
+    note: String(p?.note ?? '').trim(),
+    imageUri: rawUri,
+    createdAt: Number(p?.createdAt) || Date.now(),
+    scanSummary: p?.scanSummary ? String(p.scanSummary).trim() : null,
+    ingredients: Array.isArray(p?.ingredients)
+      ? p.ingredients.map((i) => String(i).trim()).filter(Boolean)
+      : [],
+  };
+};
+
+export const getUserProducts = async () => {
+  try {
+    const json = await AsyncStorage.getItem(USER_PRODUCTS_KEY);
+    const list = json != null ? JSON.parse(json) : [];
+    return Array.isArray(list) ? list.map(sanitizeProduct) : [];
+  } catch (e) {
+    console.error('Ürünler okunamadı:', e);
+    return [];
+  }
+};
+
+export const saveUserProducts = async (products) => {
+  const clean = (Array.isArray(products) ? products : []).map(sanitizeProduct);
+  try {
+    await AsyncStorage.setItem(USER_PRODUCTS_KEY, JSON.stringify(clean));
+  } catch (e) {
+    console.error('Ürünler kaydedilemedi:', e);
+  }
+  return clean;
+};
+
+
+/* ----------------------------- Hesap bilgisi ----------------------------- */
+
+const USER_ACCOUNT_KEY = '@skincycle_user_account_v1';
+
+export const createDefaultUserAccount = () => ({
+  name: '',
+  email: '',
+});
+
+export const getUserAccount = async () => {
+  const fallback = createDefaultUserAccount();
+  try {
+    const json = await AsyncStorage.getItem(USER_ACCOUNT_KEY);
+    if (!json) return fallback;
+    const parsed = JSON.parse(json);
+    return {
+      name: String(parsed?.name ?? '').trim(),
+      email: String(parsed?.email ?? '').trim(),
+    };
+  } catch (e) {
+    console.error('Hesap bilgisi okunamadı:', e);
+    return fallback;
+  }
+};
+
+export const saveUserAccount = async (account) => {
+  const clean = {
+    name: String(account?.name ?? '').trim(),
+    email: String(account?.email ?? '').trim(),
+  };
+  try {
+    await AsyncStorage.setItem(USER_ACCOUNT_KEY, JSON.stringify(clean));
+  } catch (e) {
+    console.error('Hesap bilgisi kaydedilemedi:', e);
+  }
+  return clean;
+};

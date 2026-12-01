@@ -6,6 +6,9 @@ import {
   TouchableOpacity,
   ScrollView,
   Image,
+  Modal,
+  KeyboardAvoidingView,
+  Platform,
   ActivityIndicator,
   Alert,
   StyleSheet,
@@ -26,10 +29,33 @@ import {
   addScanHistory,
   updateScanHistoryTitle,
   deleteScanHistoryItem,
+  getUserProducts,
+  saveUserProducts,
 } from '../services/storageService';
 import { isLinkedStep, normalizeRoutine } from '../utils/routineUtils';
 
 const MONTHS_TR = ['Oca', 'Şub', 'Mar', 'Nis', 'May', 'Haz', 'Tem', 'Ağu', 'Eyl', 'Eki', 'Kas', 'Ara'];
+
+const PRODUCT_CATEGORIES = [
+  'Temizleyici',
+  'Tonik',
+  'Serum',
+  'Nemlendirici',
+  'Güneş Kremi',
+  'Aktif / Asit',
+  'Diğer',
+];
+
+const guessCategory = (title, items = []) => {
+  const hay = `${title || ''} ${items.slice(0, 6).map((i) => `${i.name} ${i.role}`).join(' ')}`.toLowerCase();
+  if (/spf|sunscreen|güneş|gunes|uv/.test(hay)) return 'Güneş Kremi';
+  if (/cleanser|wash|temizleyici|köpük|kopuk|jel/.test(hay)) return 'Temizleyici';
+  if (/toner|tonik/.test(hay)) return 'Tonik';
+  if (/salicylic|glycolic|lactic|retinol|retinal|aha|bha|asit/.test(hay)) return 'Aktif / Asit';
+  if (/cream|krem|balm|lotion|nemlendirici|ceramide/.test(hay)) return 'Nemlendirici';
+  if (/serum|niacinamide|hyaluron/.test(hay)) return 'Serum';
+  return 'Diğer';
+};
 
 const GENERIC_BASES = new Set([
   'aqua',
@@ -85,7 +111,19 @@ const buildDefaultTitle = (result, createdAt) => {
   return `${base} • ${formatShortDate(createdAt)}`;
 };
 
-const isRiskyItem = (item) => !!item.warning || Number(item.safety) >= 4;
+const RISK_WORD_REGEX =
+  /(risk|tahri[şs]|alerji|t[ıi]ka|hassas|kurut|ka[çc][ıi]n|komedojenik|sivilce|akne\s*(yap|tetik|olu[şs])|zarar|yanma|k[ıi]zar[ıi]kl[ıi]k|soyulma|uygun\s*de[ğg]il|dikkat)/i;
+
+const hasGenuineRisk = (item) => {
+  if (Number(item.safety) >= 4) return true;
+  if (Number(item.comedogenic) >= 3) return true;
+  if (item.fungalSafe === false) return true;
+  if (item.warning && RISK_WORD_REGEX.test(String(item.warning))) return true;
+  return false;
+};
+
+const isRiskyItem = (item) =>
+  Number(item.safety) >= 4 || (!!item.warning && hasGenuineRisk(item));
 const isPoreOrFungalItem = (item) => Number(item.comedogenic) >= 3 || item.fungalSafe === false;
 
 const detectScannedActiveIds = (items = []) => {
@@ -161,6 +199,7 @@ function ItemCard({ item }) {
   const fun = item.fungalSafe
     ? { bg: COLORS.primaryLight, fg: COLORS.primary }
     : { bg: COLORS.dangerLight, fg: COLORS.danger };
+  const warningIsRisk = !!item.warning && hasGenuineRisk(item);
   return (
     <View style={styles.itemCard}>
       <Text style={styles.itemName}>{item.name}</Text>
@@ -170,7 +209,11 @@ function ItemCard({ item }) {
         <Badge label={`Güvenlik ${item.safety}/10`} {...saf} />
         <Badge label={item.fungalSafe ? 'Fungal Akne: Uygun' : 'Fungal Akne: Riskli'} {...fun} />
       </View>
-      {!!item.warning && <Text style={styles.itemWarning}>⚠️ {item.warning}</Text>}
+      {!!item.warning && (
+        <Text style={warningIsRisk ? styles.itemWarning : styles.itemBenefit}>
+          {warningIsRisk ? `⚠️ ${item.warning}` : `✨ ${item.warning}`}
+        </Text>
+      )}
     </View>
   );
 }
@@ -184,8 +227,19 @@ export default function ScannerScreen({ navigation }) {
   const [result, setResult] = useState(null);
   const [filter, setFilter] = useState('all'); // 'all' | 'risky' | 'pore'
   const [history, setHistory] = useState([]);
-  const [activeScan, setActiveScan] = useState(null); // { id, defaultTitle, title, createdAt }
+  const [activeScan, setActiveScan] = useState(null); // { id, defaultTitle, title, createdAt, isLiveImage }
   const [titleInput, setTitleInput] = useState('');
+
+  // Ürünlerime ekleme modalı
+  const [addedToProducts, setAddedToProducts] = useState(false);
+  const [addProdVisible, setAddProdVisible] = useState(false);
+  const [prodForm, setProdForm] = useState({
+    name: '',
+    category: 'Serum',
+    status: 'active',
+    note: '',
+  });
+  const [prodError, setProdError] = useState('');
 
   const [routineData, setRoutineData] = useState({ groups: null, routines: [] });
   const scrollRef = useRef(null);
@@ -211,6 +265,7 @@ export default function ScannerScreen({ navigation }) {
     setActiveScan(null);
     setTitleInput('');
     setFilter('all');
+    setAddedToProducts(false);
   };
 
   const handlePicked = (res) => {
@@ -289,7 +344,14 @@ export default function ScannerScreen({ navigation }) {
       setHistory(updatedHistory);
       setResult(res);
       setFilter('all');
-      setActiveScan({ id, defaultTitle, title: defaultTitle, createdAt });
+      setAddedToProducts(false);
+      setActiveScan({
+        id,
+        defaultTitle,
+        title: defaultTitle,
+        createdAt,
+        isLiveImage: !!useImage,
+      });
       setTitleInput('');
     } catch (e) {
       if (e.code === 'IMAGE_OFFLINE') {
@@ -331,11 +393,13 @@ export default function ScannerScreen({ navigation }) {
     setRoutineData({ groups, routines: rawRoutines.map(normalizeRoutine) });
     setResult(entry.result);
     setFilter('all');
+    setAddedToProducts(false);
     setActiveScan({
       id: entry.id,
       defaultTitle,
       title: entry.title,
       createdAt: entry.createdAt,
+      isLiveImage: false,
     });
     setTitleInput(entry.title === defaultTitle ? '' : entry.title);
     setTimeout(() => scrollRef.current?.scrollTo({ y: 0, animated: true }), 60);
@@ -347,6 +411,48 @@ export default function ScannerScreen({ navigation }) {
     if (activeScan?.id === entry.id) {
       setActiveScan(null);
     }
+  };
+
+  const openAddProductModal = async () => {
+    if (!result || addedToProducts) return;
+    await saveProductTitle(titleInput);
+    const initialName = titleInput.trim() || activeScan?.title || '';
+    setProdForm({
+      name: initialName,
+      category: guessCategory(initialName, result.items),
+      status: 'active',
+      note: '',
+    });
+    setProdError('');
+    setAddProdVisible(true);
+  };
+
+  const handleSaveToProducts = async () => {
+    const cleanName = prodForm.name.trim();
+    if (!cleanName) {
+      setProdError('Lütfen ürün adını gir.');
+      return;
+    }
+    const existing = await getUserProducts();
+    const scanSummary = `${result?.overallStatus || 'Analiz'}${
+      result?.summary ? ` — ${result.summary}` : ''
+    }`;
+    const ingredients = (result?.items || []).map((i) => i.name).filter(Boolean);
+    const newProduct = {
+      id: `prod_${Date.now()}`,
+      name: cleanName,
+      category: prodForm.category,
+      status: prodForm.status,
+      note: prodForm.note.trim(),
+      // Base64 kesinlikle kaydedilmez; yalnızca canlı fotoğraf seçildiyse yerel dosya URI'si saklanır
+      imageUri: activeScan?.isLiveImage && image?.uri ? image.uri : null,
+      createdAt: Date.now(),
+      scanSummary,
+      ingredients,
+    };
+    await saveUserProducts([newProduct, ...existing]);
+    setAddedToProducts(true);
+    setAddProdVisible(false);
   };
 
   const handleAskAi = async () => {
@@ -532,6 +638,16 @@ export default function ScannerScreen({ navigation }) {
                 </Text>
               ))}
 
+            <TouchableOpacity
+              style={[styles.addProdBtn, addedToProducts && styles.addProdBtnDone]}
+              onPress={openAddProductModal}
+              disabled={addedToProducts}
+            >
+              <Text style={[styles.addProdText, addedToProducts && styles.addProdTextDone]}>
+                {addedToProducts ? '✓ Ürünlerime Eklendi' : '+ Ürünlerime Ekle'}
+              </Text>
+            </TouchableOpacity>
+
             <TouchableOpacity style={styles.aiBridgeBtn} onPress={handleAskAi}>
               <Text style={styles.aiBridgeText}>✨ AI'a Sor / Rutine Ekle</Text>
             </TouchableOpacity>
@@ -618,6 +734,108 @@ export default function ScannerScreen({ navigation }) {
           </View>
         )
       )}
+
+      {/* Tarama sonucunu Ürünlerim'e ekleme modalı */}
+      <Modal
+        visible={addProdVisible}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setAddProdVisible(false)}
+      >
+        <KeyboardAvoidingView
+          style={styles.modalOverlay}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          <View style={styles.modalSheet}>
+            <Text style={styles.modalTitle}>Ürünlerime Ekle</Text>
+            <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+              <Text style={styles.modalLabel}>Ürün Adı</Text>
+              <TextInput
+                style={styles.modalInput}
+                placeholder="Ürün adı"
+                placeholderTextColor={COLORS.textSecondary}
+                value={prodForm.name}
+                onChangeText={(t) => setProdForm((f) => ({ ...f, name: t }))}
+                maxLength={80}
+              />
+
+              <Text style={styles.modalLabel}>Kategori</Text>
+              <View style={styles.modalWrap}>
+                {PRODUCT_CATEGORIES.map((cat) => {
+                  const on = prodForm.category === cat;
+                  return (
+                    <TouchableOpacity
+                      key={cat}
+                      style={[styles.modalChip, on && styles.modalChipOn]}
+                      onPress={() => setProdForm((f) => ({ ...f, category: cat }))}
+                    >
+                      <Text style={[styles.modalChipText, on && styles.modalChipTextOn]}>
+                        {cat}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              <Text style={styles.modalLabel}>Durum</Text>
+              <View style={styles.modalWrap}>
+                {[
+                  { id: 'active', label: 'Aktif' },
+                  { id: 'passive', label: 'Pasif' },
+                ].map((opt) => {
+                  const on = prodForm.status === opt.id;
+                  return (
+                    <TouchableOpacity
+                      key={opt.id}
+                      style={[styles.modalChip, on && styles.modalChipOn]}
+                      onPress={() => setProdForm((f) => ({ ...f, status: opt.id }))}
+                    >
+                      <Text style={[styles.modalChipText, on && styles.modalChipTextOn]}>
+                        {opt.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              <Text style={styles.modalLabel}>Kısa Not (isteğe bağlı)</Text>
+              <TextInput
+                style={[styles.modalInput, styles.modalNoteInput]}
+                placeholder="ör. Akşamları kullanıyorum, hassasiyet yapmadı..."
+                placeholderTextColor={COLORS.textSecondary}
+                multiline
+                maxLength={200}
+                value={prodForm.note}
+                onChangeText={(t) => setProdForm((f) => ({ ...f, note: t }))}
+              />
+
+              {!!prodError && <Text style={styles.modalError}>{prodError}</Text>}
+            </ScrollView>
+
+            <View style={styles.modalInfoBadge}>
+              <Text style={styles.modalInfoText}>
+                ✓ Taranan {result?.items?.length || 0} içerik ve analiz özeti ürünle birlikte
+                kaydedilecek.
+              </Text>
+            </View>
+
+            <View style={styles.modalActions}>
+              <TouchableOpacity
+                style={[styles.modalBtn, styles.modalBtnGhost]}
+                onPress={() => setAddProdVisible(false)}
+              >
+                <Text style={styles.modalBtnGhostText}>Vazgeç</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.modalBtn, styles.modalBtnPrimary]}
+                onPress={handleSaveToProducts}
+              >
+                <Text style={styles.modalBtnPrimaryText}>Kaydet</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
     </ScrollView>
   );
 }
@@ -759,6 +977,22 @@ const styles = StyleSheet.create({
     marginBottom: 12,
     lineHeight: 19,
   },
+  addProdBtn: {
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.primary,
+    paddingVertical: 11,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    alignItems: 'center',
+    marginBottom: 8,
+  },
+  addProdBtnDone: {
+    backgroundColor: COLORS.primaryLight,
+    borderColor: COLORS.primary,
+  },
+  addProdText: { color: COLORS.primary, fontSize: 14, fontWeight: '700' },
+  addProdTextDone: { color: COLORS.primary },
   aiBridgeBtn: {
     backgroundColor: COLORS.primary,
     paddingVertical: 11,
@@ -815,6 +1049,7 @@ const styles = StyleSheet.create({
   badge: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 10, marginRight: 6, marginBottom: 4 },
   badgeText: { fontSize: 11, fontWeight: '700' },
   itemWarning: { marginTop: 6, fontSize: 12, color: COLORS.danger, lineHeight: 17 },
+  itemBenefit: { marginTop: 6, fontSize: 12, color: COLORS.primary, fontWeight: '500', lineHeight: 17 },
   historyHeader: { fontSize: 16, fontWeight: '700', color: COLORS.text, marginBottom: 10 },
   historyRow: {
     flexDirection: 'row',
@@ -831,4 +1066,58 @@ const styles = StyleSheet.create({
   historyStatusPill: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 8, marginRight: 8 },
   historyStatusText: { fontSize: 11, fontWeight: '700' },
   historyMeta: { fontSize: 12, color: COLORS.textSecondary },
+  modalOverlay: { flex: 1, backgroundColor: 'rgba(15,23,42,0.5)', justifyContent: 'flex-end' },
+  modalSheet: {
+    backgroundColor: COLORS.surface,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    padding: 20,
+    maxHeight: '90%',
+  },
+  modalTitle: { fontSize: 19, fontWeight: '700', color: COLORS.text, marginBottom: 4 },
+  modalLabel: { fontSize: 13, fontWeight: '600', color: COLORS.text, marginTop: 12, marginBottom: 8 },
+  modalInput: {
+    backgroundColor: COLORS.background,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 12,
+    padding: 12,
+    fontSize: 14,
+    color: COLORS.text,
+  },
+  modalNoteInput: { minHeight: 68, textAlignVertical: 'top' },
+  modalWrap: { flexDirection: 'row', flexWrap: 'wrap' },
+  modalChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.background,
+    marginRight: 8,
+    marginBottom: 8,
+  },
+  modalChipOn: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
+  modalChipText: { fontSize: 13, color: COLORS.text },
+  modalChipTextOn: { color: '#FFFFFF', fontWeight: '600' },
+  modalError: { marginTop: 10, fontSize: 13, color: COLORS.danger },
+  modalInfoBadge: {
+    marginTop: 12,
+    backgroundColor: COLORS.primaryLight,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  modalInfoText: { fontSize: 12, fontWeight: '600', color: COLORS.primary, lineHeight: 17 },
+  modalActions: { flexDirection: 'row', marginTop: 12 },
+  modalBtn: { flex: 1, paddingVertical: 13, borderRadius: 14, alignItems: 'center' },
+  modalBtnGhost: {
+    backgroundColor: COLORS.background,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    marginRight: 8,
+  },
+  modalBtnGhostText: { color: COLORS.textSecondary, fontWeight: '600' },
+  modalBtnPrimary: { backgroundColor: COLORS.primary, marginLeft: 8 },
+  modalBtnPrimaryText: { color: '#FFFFFF', fontWeight: '700' },
 });

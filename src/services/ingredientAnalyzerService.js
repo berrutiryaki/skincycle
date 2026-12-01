@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import db from '../data/ingredientsDb.json';
+import { getSkinProfile } from './storageService';
 
 const STATUSES = ['Güvenli', 'Dikkatli Kullanılmalı', 'Yüksek Risk'];
 const SCAN_CACHE_KEY = '@skincycle_scan_cache_v1';
@@ -264,15 +265,32 @@ SADECE saf JSON döndür; markdown, kod bloğu veya ek açıklama ekleme. Şu JS
   "overallStatus": "Güvenli" | "Dikkatli Kullanılmalı" | "Yüksek Risk",
   "summary": "2 cümlelik net Türkçe özet",
   "marketingTrap": "İçerikler çoktan aza sıralanır. İlk 5 maddeyi (Gerçek Baz ve Etkin Aktifler) son sıradaki maddelerle (Eser Miktar / Pazarlama İçerikleri) karşılaştıran Türkçe yorum",
-  "items": [{ "name": string, "role": "kısa rol", "comedogenic": 0-5 tam sayı, "safety": 1-10 tam sayı (10 en riskli), "fungalSafe": boolean, "warning": "kısa uyarı veya null" }]
+  "items": [{ "name": string, "role": "kısa rol", "comedogenic": 0-5 tam sayı, "safety": 1-10 tam sayı (10 en riskli), "fungalSafe": boolean, "warning": "yalnızca gerçek risk uyarısı veya null" }]
 }
+"warning" alanına YALNIZCA gerçek risk, tahriş, alerji, komedojenik veya kurutma uyarılarını yaz; "Bariyer onarımı için mükemmeldir" veya "Akne karşıtı stabil formdur" gibi olumlu faydaları ASLA "warning" alanına yazma (olumlu açıklamaları "role" veya genel özet içinde belirt, risk yoksa "warning": null bırak).
 Listedeki sırayı koru.`;
+
+const buildSkinProfileLine = (profile) => {
+    if (!profile) return '';
+    const hasType = !!profile.skinType;
+    const hasConcerns = Array.isArray(profile.concerns) && profile.concerns.length > 0;
+    const hasNotes = !!String(profile.notes ?? '').trim();
+    if (!hasType && !hasConcerns && !hasNotes) return '';
+
+    const skinType = profile.skinType || 'Belirtilmedi';
+    const concerns = hasConcerns ? profile.concerns.join(', ') : 'Belirtilmedi';
+    const notes = hasNotes ? String(profile.notes).trim() : 'Yok';
+    return `Kullanıcı profili: Cilt tipi ${skinType}, hassasiyetler: ${concerns}, not: ${notes}. Özet yorumunu bu cilt tipine göre kişiselleştir.`;
+};
 
 const analyzeHybridText = async (cleanText) => {
     const names = parseIngredients(cleanText);
     if (names.length === 0) throw new Error('Boş içerik listesi');
 
-    const cacheId = names.map(normalizeKey).join('|');
+    const skinProfile = await getSkinProfile();
+    const profileLine = buildSkinProfileLine(skinProfile);
+    const cacheId =
+        names.map(normalizeKey).join('|') + (profileLine ? `::${normalizeKey(profileLine)}` : '');
     const cached = await getCachedScan(cacheId);
     if (cached) {
         console.log('Tarayıcı: Önbellekten 0 ms sürede getirildi.');
@@ -295,7 +313,7 @@ const analyzeHybridText = async (cleanText) => {
 
     const hybridPrompt = `Sen bir kozmetik içerik (INCI) analiz uzmanısın.
 Aşağıda bir ürünün TAM içerik listesi (çoktan aza doğru) verilmiştir.
-SADECE saf JSON döndür; markdown veya ek açıklama yazma.
+SADECE saf JSON döndür; markdown veya ek açıklama yazma.${profileLine ? `\n${profileLine}` : ''}
 
 TAM LİSTE (Özet ve Pazarlama Tuzağı yorumu için tüm sırayı dikkate al):
 ${names.join(', ')}
@@ -311,8 +329,9 @@ ${unknownNamesList.join(', ')}`
   "overallStatus": "Güvenli" | "Dikkatli Kullanılmalı" | "Yüksek Risk",
   "summary": "2 cümlelik net Türkçe özet",
   "marketingTrap": "İçerikler çoktan aza sıralanır. İlk 5 madde (Gerçek Baz ve Etkin Aktifler) ile son sıradaki maddeleri (Eser Miktar / Pazarlama İçerikleri) karşılaştıran keskin Türkçe yorum",
-  "unknownItems": [{ "name": "orijinal madde adı", "role": "kısa rol", "comedogenic": 0-5, "safety": 1-10 (10 en riskli), "fungalSafe": boolean, "warning": "kısa uyarı veya null" }]
-}`;
+  "unknownItems": [{ "name": "orijinal madde adı", "role": "kısa rol", "comedogenic": 0-5, "safety": 1-10 (10 en riskli), "fungalSafe": boolean, "warning": "yalnızca gerçek risk uyarısı veya null" }]
+}
+"warning" alanına YALNIZCA gerçek risk, tahriş, alerji, komedojenik veya kurutma uyarılarını yaz; "Bariyer onarımı için mükemmeldir" veya "Akne karşıtı stabil formdur" gibi olumlu faydaları ASLA "warning" alanına yazma (olumlu açıklamaları "role" veya genel özet içinde belirt, risk yoksa "warning": null bırak).`;
 
     const raw = await callGeminiJson([{ text: hybridPrompt }], false);
     const aiItems = Array.isArray(raw?.unknownItems) ? raw.unknownItems : [];
@@ -349,7 +368,11 @@ ${unknownNamesList.join(', ')}`
 };
 
 const analyzeImageWithGemini = async ({ base64, text }) => {
-    const parts = [{ text: FULL_IMAGE_PROMPT }];
+    const skinProfile = await getSkinProfile();
+    const profileLine = buildSkinProfileLine(skinProfile);
+    const imagePrompt = profileLine ? `${FULL_IMAGE_PROMPT}\n${profileLine}` : FULL_IMAGE_PROMPT;
+
+    const parts = [{ text: imagePrompt }];
     parts.push({ inlineData: { mimeType: 'image/jpeg', data: base64 } });
     if (text) parts.push({ text: `Ek metin:\n${text}` });
 

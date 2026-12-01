@@ -688,11 +688,6 @@ export default function AssistantScreen({ navigation, route }) {
                         onPress={() => setMenuMessage(null)}
                     />
                     <View style={styles.menuSheet}>
-                        {!!menuMessage?.text && (
-                            <Text style={styles.menuPreview} numberOfLines={2}>
-                                {menuMessage.text}
-                            </Text>
-                        )}
                         <TouchableOpacity style={styles.menuItem} onPress={handleCopyMessage}>
                             <Ionicons name="copy-outline" size={20} color={COLORS.text} />
                             <Text style={styles.menuItemText}>Kopyala</Text>
@@ -884,15 +879,6 @@ const styles = StyleSheet.create({
         overflow: 'hidden',
         borderWidth: 1,
         borderColor: COLORS.border,
-    },
-    menuPreview: {
-        paddingHorizontal: 16,
-        paddingVertical: 12,
-        fontSize: 13,
-        color: COLORS.textSecondary,
-        backgroundColor: COLORS.background,
-        borderBottomWidth: 1,
-        borderBottomColor: COLORS.border,
     },
     menuItem: {
         flexDirection: 'row',
