@@ -372,3 +372,83 @@ export const applyRoutineAction = async (action) => {
   await Promise.all([saveRoutines(nextRoutines), saveGroups(nextGroups)]);
   return { routines: nextRoutines, groups: nextGroups, sosActive, logs };
 };
+
+
+/* -------------------------- Tarama geçmişi (Son 15) -------------------------- */
+
+const SCAN_HISTORY_KEY = '@skincycle_scan_history_v1';
+const MAX_SCAN_HISTORY = 15;
+
+/** Base64 vb. görsel verilerini dışarıda bırakarak yalnızca analiz sonucunu saklar. */
+const sanitizeScanResult = (result) => ({
+  overallStatus: result?.overallStatus ?? 'Dikkatli Kullanılmalı',
+  summary: String(result?.summary ?? ''),
+  marketingTrap: String(result?.marketingTrap ?? ''),
+  isOffline: !!result?.isOffline,
+  items: Array.isArray(result?.items)
+    ? result.items.map((i) => ({
+        name: String(i.name ?? ''),
+        role: String(i.role ?? ''),
+        comedogenic: Number(i.comedogenic) || 0,
+        safety: Number(i.safety) || 1,
+        fungalSafe: i.fungalSafe !== false,
+        warning: i.warning ? String(i.warning) : null,
+      }))
+    : [],
+});
+
+export const getScanHistory = async () => {
+  try {
+    const json = await AsyncStorage.getItem(SCAN_HISTORY_KEY);
+    const list = json != null ? JSON.parse(json) : [];
+    return Array.isArray(list) ? list.slice(0, MAX_SCAN_HISTORY) : [];
+  } catch (e) {
+    console.error('Tarama geçmişi okunamadı:', e);
+    return [];
+  }
+};
+
+export const addScanHistory = async ({ id, title, createdAt, result }) => {
+  const current = await getScanHistory();
+  const entry = {
+    id: id || `scan_${Date.now()}`,
+    title: String(title || 'Ürün Taraması').trim(),
+    createdAt: createdAt || Date.now(),
+    result: sanitizeScanResult(result),
+  };
+  const next = [entry, ...current.filter((item) => item.id !== entry.id)].slice(
+    0,
+    MAX_SCAN_HISTORY
+  );
+  try {
+    await AsyncStorage.setItem(SCAN_HISTORY_KEY, JSON.stringify(next));
+  } catch (e) {
+    console.error('Tarama geçmişi kaydedilemedi:', e);
+  }
+  return next;
+};
+
+export const updateScanHistoryTitle = async (id, title) => {
+  const current = await getScanHistory();
+  const cleanTitle = String(title || 'Ürün Taraması').trim();
+  const next = current.map((item) =>
+    item.id === id ? { ...item, title: cleanTitle } : item
+  );
+  try {
+    await AsyncStorage.setItem(SCAN_HISTORY_KEY, JSON.stringify(next));
+  } catch (e) {
+    console.error('Tarama başlığı güncellenemedi:', e);
+  }
+  return next;
+};
+
+export const deleteScanHistoryItem = async (id) => {
+  const current = await getScanHistory();
+  const next = current.filter((item) => item.id !== id);
+  try {
+    await AsyncStorage.setItem(SCAN_HISTORY_KEY, JSON.stringify(next));
+  } catch (e) {
+    console.error('Tarama geçmişi silinemedi:', e);
+  }
+  return next;
+};

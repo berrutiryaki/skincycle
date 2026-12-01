@@ -11,6 +11,7 @@ import {
     TextInput,
     FlatList,
     TouchableOpacity,
+    Pressable,
     Alert,
     ActivityIndicator,
     KeyboardAvoidingView,
@@ -22,6 +23,7 @@ import {
     StyleSheet,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as Clipboard from 'expo-clipboard';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS } from '../theme';
@@ -34,9 +36,10 @@ const STORAGE_KEY = '@skincycle_chat_sessions';
 const DRAWER_WIDTH = Dimensions.get('window').width;
 
 const QUICK_QUESTIONS = [
+    '✨ Bana cildime uygun sade bir akşam rutini oluştur',
+    '✨ Mevcut rutinimi incele, çakışma veya eksik var mı?',
     'BHA ve Retinol aynı gece kullanılır mı?',
     'Cilt bariyerim hassaslaştı, ne yapmalıyım?',
-    'Komedojenik içerik ne anlama geliyor?',
 ];
 
 function ActionCard({ message, onApply, applying }) {
@@ -89,12 +92,66 @@ function ActionCard({ message, onApply, applying }) {
     );
 }
 
-function Bubble({ message, onApplyAction, applyingId }) {
+function Bubble({
+    message,
+    isEditing,
+    editingText,
+    onChangeEditingText,
+    onCancelEdit,
+    onSaveEdit,
+    onLongPressMessage,
+    onApplyAction,
+    applyingId,
+}) {
     const isUser = message.role === 'user';
+
+    if (isUser && isEditing) {
+        const canSave = !!editingText.trim();
+        return (
+            <View style={styles.messageGroup}>
+                <View style={[styles.row, styles.rowUser]}>
+                    <View style={styles.inlineEditCard}>
+                        <TextInput
+                            style={styles.inlineEditInput}
+                            value={editingText}
+                            onChangeText={onChangeEditingText}
+                            multiline
+                            autoFocus
+                            maxLength={500}
+                            placeholder="Mesajını düzenle..."
+                            placeholderTextColor={COLORS.textSecondary}
+                        />
+                        <View style={styles.inlineEditActions}>
+                            <TouchableOpacity
+                                style={styles.inlineCancelBtn}
+                                onPress={onCancelEdit}
+                            >
+                                <Text style={styles.inlineCancelText}>İptal</Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                style={[
+                                    styles.inlineSaveBtn,
+                                    !canSave && styles.inlineSaveBtnOff,
+                                ]}
+                                onPress={onSaveEdit}
+                                disabled={!canSave}
+                            >
+                                <Text style={styles.inlineSaveText}>Güncelle</Text>
+                            </TouchableOpacity>
+                        </View>
+                    </View>
+                </View>
+            </View>
+        );
+    }
+
     return (
         <View style={styles.messageGroup}>
             <View style={[styles.row, isUser ? styles.rowUser : styles.rowAssistant]}>
-                <View
+                <TouchableOpacity
+                    activeOpacity={0.85}
+                    delayLongPress={260}
+                    onLongPress={() => onLongPressMessage(message)}
                     style={[
                         styles.bubble,
                         isUser ? styles.bubbleUser : styles.bubbleAssistant,
@@ -104,7 +161,7 @@ function Bubble({ message, onApplyAction, applyingId }) {
                     <Text style={[styles.bubbleText, isUser && styles.bubbleTextUser]}>
                         {message.text}
                     </Text>
-                </View>
+                </TouchableOpacity>
             </View>
             {!isUser && !!message.action && (
                 <ActionCard
@@ -122,18 +179,33 @@ export default function AssistantScreen({ navigation, route }) {
     const [sessions, setSessions] = useState([]);
     const [activeId, setActiveId] = useState(null);
     const [input, setInput] = useState('');
+    const [editingMsgId, setEditingMsgId] = useState(null);
+    const [editingText, setEditingText] = useState('');
+    const [menuMessage, setMenuMessage] = useState(null);
+    const [copiedToast, setCopiedToast] = useState(false);
     const [loadingId, setLoadingId] = useState(null);
     const [applyingId, setApplyingId] = useState(null);
     const [loaded, setLoaded] = useState(false);
     const [keyboardPad, setKeyboardPad] = useState(0);
     const [drawerVisible, setDrawerVisible] = useState(false);
     const listRef = useRef(null);
+    const inputRef = useRef(null);
+    const abortControllerRef = useRef(null);
+    const toastTimerRef = useRef(null);
     const slide = useRef(new Animated.Value(-DRAWER_WIDTH)).current;
     const touchRef = useRef({ startX: 0, startY: 0, lastDx: 0, swiping: false });
 
     const activeSession = sessions.find((s) => s.id === activeId);
     const messages = activeSession?.messages ?? [];
     const loading = loadingId !== null && loadingId === (activeId ?? 'draft');
+
+    useEffect(
+        () => () => {
+            abortControllerRef.current?.abort();
+            if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+        },
+        []
+    );
 
     /* ----------------------------- Kalıcılık ----------------------------- */
     useEffect(() => {
@@ -173,7 +245,7 @@ export default function AssistantScreen({ navigation, route }) {
             if (Platform.OS === 'android') {
                 setKeyboardPad(Math.max(0, e.endCoordinates.height - 60));
             }
-            scrollToEnd();
+            if (!editingMsgId) scrollToEnd();
         });
         const hideSub = Keyboard.addListener('keyboardDidHide', () => {
             if (Platform.OS === 'android') setKeyboardPad(0);
@@ -182,7 +254,7 @@ export default function AssistantScreen({ navigation, route }) {
             showSub.remove();
             hideSub.remove();
         };
-    }, [scrollToEnd]);
+    }, [scrollToEnd, editingMsgId]);
 
     /* ------------------------------ Çekmece ------------------------------ */
     const openDrawer = useCallback(() => {
@@ -248,11 +320,15 @@ export default function AssistantScreen({ navigation, route }) {
 
     const startNewChat = useCallback(() => {
         setActiveId(null);
+        setEditingMsgId(null);
+        setEditingText('');
         setInput('');
     }, []);
 
     const selectSession = (id) => {
         setActiveId(id);
+        setEditingMsgId(null);
+        setEditingText('');
         closeDrawer();
         scrollToEnd(false);
     };
@@ -265,10 +341,68 @@ export default function AssistantScreen({ navigation, route }) {
                 style: 'destructive',
                 onPress: () => {
                     setSessions((prev) => prev.filter((s) => s.id !== id));
-                    setActiveId((cur) => (cur === id ? null : cur));
+                    if (id === activeId) {
+                        setActiveId(null);
+                        setEditingMsgId(null);
+                        setEditingText('');
+                    }
                 },
             },
         ]);
+    };
+
+    const stopGeneration = useCallback(() => {
+        if (abortControllerRef.current) {
+            abortControllerRef.current.abort();
+            abortControllerRef.current = null;
+        }
+        setLoadingId(null);
+    }, []);
+
+    /* ------------------------ Uzun basma menüsü ------------------------ */
+    const openMessageMenu = useCallback((message) => {
+        if (!message) return;
+        Keyboard.dismiss();
+        setMenuMessage(message);
+    }, []);
+
+    const handleCopyMessage = async () => {
+        if (!menuMessage?.text) {
+            setMenuMessage(null);
+            return;
+        }
+        try {
+            await Clipboard.setStringAsync(menuMessage.text);
+            setCopiedToast(true);
+            if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+            toastTimerRef.current = setTimeout(() => setCopiedToast(false), 1800);
+        } catch (e) {
+            Alert.alert('Hata', 'Metin kopyalanamadı.');
+        } finally {
+            setMenuMessage(null);
+        }
+    };
+
+    const handleStartInlineEdit = () => {
+        if (!menuMessage || menuMessage.role !== 'user') {
+            setMenuMessage(null);
+            return;
+        }
+        const target = menuMessage;
+        setMenuMessage(null);
+        stopGeneration();
+        setEditingMsgId(target.id);
+        setEditingText(target.text);
+    };
+
+    const cancelInlineEdit = useCallback(() => {
+        setEditingMsgId(null);
+        setEditingText('');
+    }, []);
+
+    const handleQuickQuestion = (q) => {
+        setInput(q);
+        setTimeout(() => inputRef.current?.focus(), 40);
     };
 
     /* ------------------------------ Başlık ------------------------------ */
@@ -288,32 +422,22 @@ export default function AssistantScreen({ navigation, route }) {
     }, [navigation, openDrawer, startNewChat]);
 
     /* ------------------------------ Gönderme ------------------------------ */
-    const send = async (rawText, { forceNew = false } = {}) => {
-        const text = (rawText ?? input).trim();
-        if (!text || (!forceNew && loading)) return;
-
-        const now = Date.now();
-        const userMsg = { id: `u${now}`, role: 'user', text };
-        const createNew = forceNew || activeId === null;
-        const sessionId = createNew ? `s${now}` : activeId;
-        const next = createNew ? [userMsg] : [...messages, userMsg];
-
-        if (createNew) {
-            setSessions((prev) => [
-                ...prev,
-                { id: sessionId, title: text.slice(0, 32), updatedAt: now, messages: next },
-            ]);
-            setActiveId(sessionId);
-        } else {
-            setSessions((prev) =>
-                prev.map((s) => (s.id === sessionId ? { ...s, updatedAt: now, messages: next } : s))
-            );
-        }
-        setInput('');
+    const requestAssistantReply = async (sessionId, nextMessages) => {
         setLoadingId(sessionId);
         scrollToEnd();
 
-        const reply = await askAssistant(next);
+        const controller = new AbortController();
+        abortControllerRef.current = controller;
+
+        const reply = await askAssistant(nextMessages, controller.signal);
+        if (abortControllerRef.current === controller) {
+            abortControllerRef.current = null;
+        }
+        if (reply?.aborted || controller.signal.aborted) {
+            setLoadingId((cur) => (cur === sessionId ? null : cur));
+            return;
+        }
+
         const botMsg = {
             id: `a${Date.now()}`,
             role: 'assistant',
@@ -330,6 +454,80 @@ export default function AssistantScreen({ navigation, route }) {
             )
         );
         setLoadingId((cur) => (cur === sessionId ? null : cur));
+    };
+
+    const send = async (rawText, { forceNew = false } = {}) => {
+        const text = (rawText ?? input).trim();
+        if (!text || (!forceNew && loading)) return;
+
+        if (abortControllerRef.current) {
+            abortControllerRef.current.abort();
+            abortControllerRef.current = null;
+        }
+
+        const now = Date.now();
+        const userMsg = { id: `u${now}`, role: 'user', text };
+        const createNew = forceNew || activeId === null;
+        const sessionId = createNew ? `s${now}` : activeId;
+        const next = createNew ? [userMsg] : [...messages, userMsg];
+
+        if (createNew) {
+            setSessions((prev) => [
+                ...prev,
+                { id: sessionId, title: text.slice(0, 32), updatedAt: now, messages: next },
+            ]);
+            setActiveId(sessionId);
+        } else {
+            setSessions((prev) =>
+                prev.map((s) =>
+                    s.id === sessionId ? { ...s, updatedAt: now, messages: next } : s
+                )
+            );
+        }
+        setEditingMsgId(null);
+        setEditingText('');
+        setInput('');
+
+        await requestAssistantReply(sessionId, next);
+    };
+
+    const saveInlineEdit = async () => {
+        const text = editingText.trim();
+        if (!text || !editingMsgId || activeId === null) return;
+
+        const editIdx = messages.findIndex((m) => m.id === editingMsgId);
+        if (editIdx < 0) {
+            cancelInlineEdit();
+            return;
+        }
+
+        if (abortControllerRef.current) {
+            abortControllerRef.current.abort();
+            abortControllerRef.current = null;
+        }
+
+        const now = Date.now();
+        const sessionId = activeId;
+        const updatedMsg = { ...messages[editIdx], text };
+        const next = [...messages.slice(0, editIdx), updatedMsg];
+
+        setSessions((prev) =>
+            prev.map((s) =>
+                s.id === sessionId
+                    ? {
+                          ...s,
+                          title: editIdx === 0 ? text.slice(0, 32) : s.title,
+                          updatedAt: now,
+                          messages: next,
+                      }
+                    : s
+            )
+        );
+        setEditingMsgId(null);
+        setEditingText('');
+        Keyboard.dismiss();
+
+        await requestAssistantReply(sessionId, next);
     };
 
     const sendRef = useRef(send);
@@ -387,10 +585,15 @@ export default function AssistantScreen({ navigation, route }) {
                     <Ionicons name="sparkles-outline" size={40} color={COLORS.primary} />
                     <Text style={styles.emptyTitle}>Merhaba! Ben Cilt Asistanın 👋</Text>
                     <Text style={styles.emptyDesc}>
-                        Cilt bakımı, içerik uyumu ve rutin planlama hakkında soru sorabilirsin.
+                        Cilt bakımı ve içerik uyumu hakkında soru sorabilir, sabah/akşam rutinini
+                        doğrudan bana oluşturtup düzenletebilirsin.
                     </Text>
                     {QUICK_QUESTIONS.map((q) => (
-                        <TouchableOpacity key={q} style={styles.chip} onPress={() => send(q)}>
+                        <TouchableOpacity
+                            key={q}
+                            style={styles.chip}
+                            onPress={() => handleQuickQuestion(q)}
+                        >
                             <Text style={styles.chipText}>{q}</Text>
                         </TouchableOpacity>
                     ))}
@@ -404,13 +607,21 @@ export default function AssistantScreen({ navigation, route }) {
                     renderItem={({ item }) => (
                         <Bubble
                             message={item}
+                            isEditing={item.role === 'user' && item.id === editingMsgId}
+                            editingText={editingText}
+                            onChangeEditingText={setEditingText}
+                            onCancelEdit={cancelInlineEdit}
+                            onSaveEdit={saveInlineEdit}
+                            onLongPressMessage={openMessageMenu}
                             onApplyAction={handleApplyAction}
                             applyingId={applyingId}
                         />
                     )}
                     contentContainerStyle={styles.list}
                     keyboardShouldPersistTaps="handled"
-                    onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: true })}
+                    onContentSizeChange={() => {
+                        if (!editingMsgId) listRef.current?.scrollToEnd({ animated: true });
+                    }}
                     ListFooterComponent={
                         loading ? (
                             <View style={[styles.row, styles.rowAssistant]}>
@@ -423,8 +634,18 @@ export default function AssistantScreen({ navigation, route }) {
                 />
             )}
 
+            {copiedToast && (
+                <View style={styles.toastWrap} pointerEvents="none">
+                    <View style={styles.toast}>
+                        <Ionicons name="checkmark-circle" size={16} color="#FFFFFF" />
+                        <Text style={styles.toastText}>Kopyalandı</Text>
+                    </View>
+                </View>
+            )}
+
             <View style={styles.inputBar}>
                 <TextInput
+                    ref={inputRef}
                     style={styles.input}
                     placeholder="Cilt bakımıyla ilgili bir soru sor..."
                     placeholderTextColor={COLORS.textSecondary}
@@ -434,15 +655,64 @@ export default function AssistantScreen({ navigation, route }) {
                     multiline
                     maxLength={500}
                 />
-                <TouchableOpacity
-                    style={[styles.sendBtn, (!input.trim() || loading) && styles.sendBtnOff]}
-                    onPress={() => send()}
-                    disabled={!input.trim() || loading}
-                >
-                    <Ionicons name="send" size={18} color="#FFFFFF" />
-                </TouchableOpacity>
+                {loading ? (
+                    <TouchableOpacity
+                        style={styles.stopBtn}
+                        onPress={stopGeneration}
+                        accessibilityLabel="Yanıtı durdur"
+                    >
+                        <Ionicons name="stop" size={18} color="#FFFFFF" />
+                    </TouchableOpacity>
+                ) : (
+                    <TouchableOpacity
+                        style={[styles.sendBtn, !input.trim() && styles.sendBtnOff]}
+                        onPress={() => send()}
+                        disabled={!input.trim()}
+                    >
+                        <Ionicons name="send" size={18} color="#FFFFFF" />
+                    </TouchableOpacity>
+                )}
             </View>
 
+            {/* Mesaj uzun basma menüsü */}
+            <Modal
+                visible={!!menuMessage}
+                transparent
+                animationType="fade"
+                statusBarTranslucent
+                onRequestClose={() => setMenuMessage(null)}
+            >
+                <View style={styles.menuOverlay}>
+                    <Pressable
+                        style={StyleSheet.absoluteFill}
+                        onPress={() => setMenuMessage(null)}
+                    />
+                    <View style={styles.menuSheet}>
+                        {!!menuMessage?.text && (
+                            <Text style={styles.menuPreview} numberOfLines={2}>
+                                {menuMessage.text}
+                            </Text>
+                        )}
+                        <TouchableOpacity style={styles.menuItem} onPress={handleCopyMessage}>
+                            <Ionicons name="copy-outline" size={20} color={COLORS.text} />
+                            <Text style={styles.menuItemText}>Kopyala</Text>
+                        </TouchableOpacity>
+                        {menuMessage?.role === 'user' && (
+                            <TouchableOpacity
+                                style={[styles.menuItem, styles.menuItemBorder]}
+                                onPress={handleStartInlineEdit}
+                            >
+                                <Ionicons name="create-outline" size={20} color={COLORS.primary} />
+                                <Text style={[styles.menuItemText, { color: COLORS.primary }]}>
+                                    Düzenle
+                                </Text>
+                            </TouchableOpacity>
+                        )}
+                    </View>
+                </View>
+            </Modal>
+
+            {/* Tam ekran sola kaydırarak kapanan sohbet geçmişi çekmecesi */}
             <Modal
                 visible={drawerVisible}
                 transparent
@@ -559,6 +829,108 @@ const styles = StyleSheet.create({
     bubbleError: { backgroundColor: COLORS.dangerLight, borderColor: COLORS.danger },
     bubbleText: { fontSize: 15, lineHeight: 21, color: COLORS.text },
     bubbleTextUser: { color: '#FFFFFF' },
+    inlineEditCard: {
+        width: '92%',
+        backgroundColor: COLORS.surface,
+        borderRadius: 16,
+        borderWidth: 1.5,
+        borderColor: COLORS.primary,
+        padding: 12,
+    },
+    inlineEditInput: {
+        fontSize: 15,
+        lineHeight: 21,
+        color: COLORS.text,
+        minHeight: 44,
+        maxHeight: 160,
+        textAlignVertical: 'top',
+        padding: 0,
+    },
+    inlineEditActions: {
+        flexDirection: 'row',
+        justifyContent: 'flex-end',
+        marginTop: 10,
+    },
+    inlineCancelBtn: {
+        paddingHorizontal: 14,
+        paddingVertical: 8,
+        borderRadius: 10,
+        backgroundColor: COLORS.background,
+        borderWidth: 1,
+        borderColor: COLORS.border,
+        marginRight: 8,
+    },
+    inlineCancelText: { fontSize: 13, fontWeight: '600', color: COLORS.textSecondary },
+    inlineSaveBtn: {
+        paddingHorizontal: 16,
+        paddingVertical: 8,
+        borderRadius: 10,
+        backgroundColor: COLORS.primary,
+    },
+    inlineSaveBtnOff: { backgroundColor: COLORS.border },
+    inlineSaveText: { fontSize: 13, fontWeight: '700', color: '#FFFFFF' },
+    menuOverlay: {
+        flex: 1,
+        backgroundColor: 'rgba(15, 23, 42, 0.45)',
+        justifyContent: 'center',
+        alignItems: 'center',
+        paddingHorizontal: 28,
+    },
+    menuSheet: {
+        width: '100%',
+        maxWidth: 320,
+        backgroundColor: COLORS.surface,
+        borderRadius: 18,
+        overflow: 'hidden',
+        borderWidth: 1,
+        borderColor: COLORS.border,
+    },
+    menuPreview: {
+        paddingHorizontal: 16,
+        paddingVertical: 12,
+        fontSize: 13,
+        color: COLORS.textSecondary,
+        backgroundColor: COLORS.background,
+        borderBottomWidth: 1,
+        borderBottomColor: COLORS.border,
+    },
+    menuItem: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        paddingHorizontal: 18,
+        paddingVertical: 15,
+    },
+    menuItemBorder: {
+        borderTopWidth: 1,
+        borderTopColor: COLORS.border,
+    },
+    menuItemText: {
+        marginLeft: 12,
+        fontSize: 15,
+        fontWeight: '600',
+        color: COLORS.text,
+    },
+    toastWrap: {
+        position: 'absolute',
+        left: 0,
+        right: 0,
+        bottom: 76,
+        alignItems: 'center',
+    },
+    toast: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        backgroundColor: COLORS.text,
+        paddingHorizontal: 14,
+        paddingVertical: 8,
+        borderRadius: 20,
+    },
+    toastText: {
+        marginLeft: 6,
+        color: '#FFFFFF',
+        fontSize: 13,
+        fontWeight: '600',
+    },
     actionCard: {
         marginTop: 8,
         maxWidth: '90%',
@@ -638,6 +1010,15 @@ const styles = StyleSheet.create({
         justifyContent: 'center',
     },
     sendBtnOff: { backgroundColor: COLORS.border },
+    stopBtn: {
+        width: 42,
+        height: 42,
+        borderRadius: 21,
+        marginLeft: 8,
+        backgroundColor: COLORS.danger,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
     modalRoot: {
         flex: 1,
         backgroundColor: 'rgba(0, 0, 0, 0.01)',

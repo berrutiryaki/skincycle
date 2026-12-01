@@ -60,6 +60,7 @@ const VALID_ACTIVE_IDS = new Set([
 ]);
 
 let keyRoundRobin = 0;
+let lastWorkingModel = null;
 
 const getApiKeys = () => {
   const rawCombined = [
@@ -327,17 +328,36 @@ const getOfflineFallback = (lastUserText) => {
 
 /**
  * Mevcut çoklu anahtar (round-robin) + 6 model rotasyonu havuzunu çalıştırır.
+ * - Son başarılı modeli (lastWorkingModel) önceliklendirir.
+ * - 404/400 hatalarında kalan anahtarları denemeden doğrudan sonraki modele geçer.
+ * - externalSignal ile dışarıdan anında iptal edilebilir.
  */
-const runWithModelPool = async ({ keys, buildPayload, logLabel }) => {
+const runWithModelPool = async ({ keys, buildPayload, logLabel, externalSignal }) => {
+  if (externalSignal?.aborted) {
+    return { aborted: true, raw: null };
+  }
+
   const startIdx = keyRoundRobin % keys.length;
   keyRoundRobin += 1;
   const orderedKeys = [...keys.slice(startIdx), ...keys.slice(0, startIdx)];
+  const orderedModels =
+    lastWorkingModel && MODELS.includes(lastWorkingModel)
+      ? [lastWorkingModel, ...MODELS.filter((m) => m !== lastWorkingModel)]
+      : MODELS;
 
-  for (const model of MODELS) {
+  for (const model of orderedModels) {
+    if (externalSignal?.aborted) {
+      return { aborted: true, raw: null };
+    }
+
     const isGemma = model.includes('gemma');
     const bodyStr = JSON.stringify(buildPayload(isGemma));
 
     for (let kIdx = 0; kIdx < orderedKeys.length; kIdx += 1) {
+      if (externalSignal?.aborted) {
+        return { aborted: true, raw: null };
+      }
+
       const apiKey = orderedKeys[kIdx];
       const url =
         'https' +
@@ -348,6 +368,10 @@ const runWithModelPool = async ({ keys, buildPayload, logLabel }) => {
 
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+      const onExternalAbort = () => controller.abort();
+      if (externalSignal) {
+        externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+      }
 
       try {
         const response = await fetch(url, {
@@ -359,25 +383,38 @@ const runWithModelPool = async ({ keys, buildPayload, logLabel }) => {
 
         if (!response.ok) {
           console.log(`${logLabel} geçiş (${model} | Anahtar #${kIdx + 1}): HTTP ${response.status}`);
+          // 404 veya 400 modele özgüdür; aynı bozuk modeli kalan anahtarlarla tekrar deneme
+          if (response.status === 404 || response.status === 400) break;
           continue;
         }
 
         const data = await response.json();
         const raw = data?.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
         if (!raw.trim()) continue;
-        return raw;
+        lastWorkingModel = model;
+        return { aborted: false, raw };
       } catch (e) {
+        if (externalSignal?.aborted) {
+          return { aborted: true, raw: null };
+        }
         console.log(`${logLabel} geçiş (${model} | Anahtar #${kIdx + 1}): ${e?.message}`);
       } finally {
         clearTimeout(timer);
+        if (externalSignal) {
+          externalSignal.removeEventListener('abort', onExternalAbort);
+        }
       }
     }
   }
 
-  return null;
+  return { aborted: false, raw: null };
 };
 
-export const askAssistant = async (messages) => {
+export const askAssistant = async (messages, externalSignal) => {
+  if (externalSignal?.aborted) {
+    return { isError: false, aborted: true, text: '', action: null };
+  }
+
   const keys = getApiKeys();
   if (keys.length === 0) {
     return {
@@ -394,13 +431,18 @@ export const askAssistant = async (messages) => {
 
   const lastUserText = baseContents[baseContents.length - 1]?.parts?.[0]?.text || '';
   const { routines, contextText } = await buildRoutineContext();
+  if (externalSignal?.aborted) {
+    return { isError: false, aborted: true, text: '', action: null };
+  }
+
   const fullSystemPrompt = contextText
     ? `${SYSTEM_PROMPT}\n\n${contextText}`
     : SYSTEM_PROMPT;
 
-  const raw = await runWithModelPool({
+  const { aborted, raw } = await runWithModelPool({
     keys,
     logLabel: 'Asistan',
+    externalSignal,
     buildPayload: (isGemma) => {
       const contents = isGemma ? toContents(messages, true, fullSystemPrompt) : baseContents;
       const payload = {
@@ -413,6 +455,10 @@ export const askAssistant = async (messages) => {
       return payload;
     },
   });
+
+  if (aborted) {
+    return { isError: false, aborted: true, text: '', action: null };
+  }
 
   if (raw) {
     const { text, action } = extractRoutineAction(raw, routines);
@@ -451,7 +497,7 @@ export const generateUsageNote = async (itemName) => {
   }
 
   const userPrompt = `Ürün/aktif: ${cleanItem}. En fazla 1-2 kısa cümlelik pratik kullanım uyarısı yaz.`;
-  const raw = await runWithModelPool({
+  const { raw } = await runWithModelPool({
     keys,
     logLabel: 'Kullanım Notu',
     buildPayload: (isGemma) => {
