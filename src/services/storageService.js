@@ -636,3 +636,88 @@ export const clearAllUserData = async () => {
     );
   }
 };
+
+
+/* ------------------------- Süreli duraklatma yardımcıları ------------------------- */
+
+const PAUSE_MONTHS = ['Oca', 'Şub', 'Mar', 'Nis', 'May', 'Haz', 'Tem', 'Ağu', 'Eyl', 'Eki', 'Kas', 'Ara'];
+
+/** Öğe (bağımsız hatırlatıcı veya tekil rutin adımı) şu an duraklatılmış mı? */
+export const isItemPaused = (item, now = Date.now()) => {
+  if (!item?.paused) return false;
+  if (!item.pausedUntil) return true;
+  const ts = new Date(item.pausedUntil).getTime();
+  if (!Number.isFinite(ts)) return true;
+  return now < ts;
+};
+
+/** Duraklatma rozeti metni ("Duraklatıldı" veya "10 Ara tarihine kadar duraklatıldı"). */
+export const formatPauseLabel = (item, now = Date.now()) => {
+  if (!isItemPaused(item, now)) return null;
+  if (!item.pausedUntil) return 'Duraklatıldı';
+  const d = new Date(item.pausedUntil);
+  if (Number.isNaN(d.getTime())) return 'Duraklatıldı';
+  return `${d.getDate()} ${PAUSE_MONTHS[d.getMonth()]} tarihine kadar duraklatıldı`;
+};
+
+const clearIfExpired = (item, now) => {
+  if (!item?.paused || !item.pausedUntil) return { item, changed: false };
+  const ts = new Date(item.pausedUntil).getTime();
+  if (Number.isFinite(ts) && now >= ts) {
+    return { item: { ...item, paused: false, pausedUntil: null }, changed: true };
+  }
+  return { item, changed: false };
+};
+
+/**
+ * Süresi dolmuş tüm duraklatmaları (hem bağımsız hatırlatıcılarda hem Sabah/Akşam adımlarında)
+ * otomatik olarak tekrar aktif yapar. { routines, groups, changed } döner.
+ */
+export const resolveExpiredPauses = (routines = [], groups = null, now = Date.now()) => {
+  let changed = false;
+
+  const nextRoutines = routines.map((r) => {
+    const res = clearIfExpired(r, now);
+    if (res.changed) changed = true;
+    return res.item;
+  });
+
+  let nextGroups = groups;
+  if (groups) {
+    nextGroups = { ...groups };
+    ['morning', 'evening'].forEach((id) => {
+      const g = groups[id];
+      if (!g) return;
+      let groupChanged = false;
+      const nextSteps = (g.steps || []).map((s) => {
+        if (isLinkedStep(s)) return s;
+        const res = clearIfExpired(s, now);
+        if (res.changed) {
+          groupChanged = true;
+          changed = true;
+        }
+        return res.item;
+      });
+      if (groupChanged) {
+        nextGroups[id] = { ...g, steps: nextSteps };
+      }
+    });
+  }
+
+  return { routines: nextRoutines, groups: nextGroups, changed };
+};
+
+/**
+ * Günlük akış, adım sayısı ve bildirim planlaması için aktif (duraklatılmamış)
+ * adımları ve hatırlatıcıları ayıklar.
+ */
+export const filterActiveForDay = (group, routines = [], now = Date.now()) => {
+  const activeRoutines = routines.filter((r) => !isItemPaused(r, now));
+  const activeGroup = group
+    ? {
+        ...group,
+        steps: (group.steps || []).filter((s) => isLinkedStep(s) || !isItemPaused(s, now)),
+      }
+    : group;
+  return { activeGroup, activeRoutines };
+};

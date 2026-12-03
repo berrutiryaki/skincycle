@@ -8,27 +8,47 @@ import {
   formatTime,
   getActiveById,
 } from '../utils/routineUtils';
+import { formatPauseLabel, isItemPaused } from '../services/storageService';
 
 export default function RoutineCard({
   routine,
+  sosPaused = false,
   scheduledToday,
   doneToday,
   onEdit,
   onDelete,
   onDone,
   onSnooze,
+  onTogglePause,
 }) {
   const active = getActiveById(routine.activeId);
   const linkedMeta = routine.location !== 'standalone' ? GROUP_META[routine.location] : null;
-  const showActions = !linkedMeta && !routine.paused;
+  const userPaused = isItemPaused(routine);
+  const pauseLabel = formatPauseLabel(routine);
+  const isDimmed = userPaused || sosPaused;
+  const showActions = !linkedMeta && !userPaused && !sosPaused;
 
   return (
-    <View style={[styles.card, routine.paused && styles.cardPaused]}>
+    <View style={[styles.card, isDimmed && styles.cardPaused]}>
       <View style={styles.header}>
-        <View style={{ flex: 1 }}>
+        <View style={{ flex: 1, paddingRight: 8 }}>
           <Text style={styles.name}>{routine.productName}</Text>
           <Text style={styles.active}>{active?.name ?? 'Bilinmeyen içerik'}</Text>
         </View>
+        {onTogglePause && (
+          <TouchableOpacity
+            onPress={() => onTogglePause(routine)}
+            hitSlop={10}
+            style={{ marginRight: 14 }}
+            accessibilityLabel={userPaused ? 'Devam ettir' : 'Duraklat'}
+          >
+            <Ionicons
+              name={userPaused ? 'play-circle-outline' : 'pause-circle-outline'}
+              size={22}
+              color={userPaused ? COLORS.primary : COLORS.warning}
+            />
+          </TouchableOpacity>
+        )}
         <TouchableOpacity onPress={() => onEdit(routine)} hitSlop={10} style={{ marginRight: 14 }}>
           <Ionicons name="create-outline" size={22} color={COLORS.primary} />
         </TouchableOpacity>
@@ -68,10 +88,26 @@ export default function RoutineCard({
               • Tekrar: {routine.repeatCount} kez / {routine.repeatInterval} dk
             </Text>
           )}
-          {routine.paused && (
+          {!userPaused && sosPaused && (
             <View style={styles.pausedBadge}>
               <Text style={styles.pausedText}>SOS: Duraklatıldı</Text>
             </View>
+          )}
+        </View>
+      )}
+
+      {userPaused && !!pauseLabel && (
+        <View style={styles.userPausedRow}>
+          <View style={styles.pausedBadgeInline}>
+            <Text style={styles.pausedText}>⏸ {pauseLabel}</Text>
+          </View>
+          {onTogglePause && (
+            <TouchableOpacity
+              style={styles.resumeChip}
+              onPress={() => onTogglePause(routine)}
+            >
+              <Text style={styles.resumeChipText}>▶ Devam Ettir</Text>
+            </TouchableOpacity>
           )}
         </View>
       )}
@@ -120,7 +156,7 @@ const styles = StyleSheet.create({
     padding: 16,
     marginBottom: 12,
   },
-  cardPaused: { opacity: 0.6 },
+  cardPaused: { opacity: 0.65 },
   header: { flexDirection: 'row', alignItems: 'flex-start' },
   name: { fontSize: 16, fontWeight: '700', color: COLORS.text },
   active: { fontSize: 13, color: COLORS.primary, marginTop: 2 },
@@ -157,7 +193,32 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
     borderRadius: 8,
   },
-  pausedText: { fontSize: 11, color: COLORS.warning, fontWeight: '600' },
+  userPausedRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    marginTop: 10,
+  },
+  pausedBadgeInline: {
+    backgroundColor: COLORS.warningLight,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 8,
+    marginRight: 8,
+    marginBottom: 4,
+  },
+  pausedText: { fontSize: 11, color: COLORS.warning, fontWeight: '700' },
+  resumeChip: {
+    backgroundColor: COLORS.primaryLight,
+    borderWidth: 1,
+    borderColor: COLORS.primary,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 8,
+    marginBottom: 4,
+  },
+  resumeChipText: { fontSize: 11, fontWeight: '700', color: COLORS.primary },
   note: { marginTop: 8, fontSize: 13, color: COLORS.textSecondary, lineHeight: 18 },
   notToday: { marginTop: 10, fontSize: 12, color: COLORS.textSecondary },
   actions: { flexDirection: 'row', marginTop: 12 },

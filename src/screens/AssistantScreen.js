@@ -28,7 +28,12 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS } from '../theme';
 import { askAssistant } from '../services/assistantService';
-import { applyRoutineAction, saveGroups, saveRoutines } from '../services/storageService';
+import {
+    applyRoutineAction,
+    saveGroups,
+    saveRoutines,
+    saveSkinProfile,
+} from '../services/storageService';
 import { syncAllNotifications } from '../services/notificationService';
 import { stepDaysText } from '../utils/routineUtils';
 
@@ -92,6 +97,66 @@ function ActionCard({ message, onApply, applying }) {
     );
 }
 
+function ProfileActionCard({ message, onApply, applying }) {
+    const { profileAction, profileActionApplied } = message;
+    if (!profileAction) return null;
+
+    return (
+        <View style={styles.actionCard}>
+            <View style={styles.actionHeader}>
+                <Ionicons name="person-circle-outline" size={18} color={COLORS.primary} />
+                <Text style={styles.actionSummary}>{profileAction.summary}</Text>
+            </View>
+
+            <View style={styles.profilePreview}>
+                {!!profileAction.skinType && (
+                    <View style={styles.profileRow}>
+                        <Text style={styles.profileLabel}>Cilt Tipi:</Text>
+                        <View style={styles.profileBadge}>
+                            <Text style={styles.profileBadgeText}>{profileAction.skinType}</Text>
+                        </View>
+                    </View>
+                )}
+
+                {profileAction.concerns?.length > 0 && (
+                    <View style={styles.profileConcernsWrap}>
+                        {profileAction.concerns.map((c) => (
+                            <View key={c} style={styles.profileConcernChip}>
+                                <Text style={styles.profileConcernText}>{c}</Text>
+                            </View>
+                        ))}
+                    </View>
+                )}
+
+                {!!profileAction.notes && (
+                    <Text style={styles.actionStepNote}>📝 {profileAction.notes}</Text>
+                )}
+            </View>
+
+            <TouchableOpacity
+                style={[styles.applyBtn, profileActionApplied && styles.applyBtnDone]}
+                onPress={() => onApply(message)}
+                disabled={profileActionApplied || applying}
+            >
+                {applying ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                    <Text
+                        style={[
+                            styles.applyBtnText,
+                            profileActionApplied && styles.applyBtnDoneText,
+                        ]}
+                    >
+                        {profileActionApplied
+                            ? '✓ Cilt Profiline Uygulandı'
+                            : '✓ Cilt Profilime Uygula'}
+                    </Text>
+                )}
+            </TouchableOpacity>
+        </View>
+    );
+}
+
 function Bubble({
     message,
     isEditing,
@@ -101,6 +166,7 @@ function Bubble({
     onSaveEdit,
     onLongPressMessage,
     onApplyAction,
+    onApplyProfileAction,
     applyingId,
 }) {
     const isUser = message.role === 'user';
@@ -168,6 +234,13 @@ function Bubble({
                     message={message}
                     onApply={onApplyAction}
                     applying={applyingId === message.id}
+                />
+            )}
+            {!isUser && !!message.profileAction && (
+                <ProfileActionCard
+                    message={message}
+                    onApply={onApplyProfileAction}
+                    applying={applyingId === `profile:${message.id}`}
                 />
             )}
         </View>
@@ -445,6 +518,8 @@ export default function AssistantScreen({ navigation, route }) {
             isError: reply.isError,
             action: reply.action ?? null,
             actionApplied: false,
+            profileAction: reply.profileAction ?? null,
+            profileActionApplied: false,
         };
         setSessions((prev) =>
             prev.map((s) =>
@@ -568,6 +643,33 @@ export default function AssistantScreen({ navigation, route }) {
         }
     };
 
+    /* -------------------- Onaylı cilt profilini uygula -------------------- */
+    const handleApplyProfileAction = async (message) => {
+        if (!message?.profileAction || message.profileActionApplied || applyingId) return;
+        const lockKey = `profile:${message.id}`;
+        setApplyingId(lockKey);
+        try {
+            await saveSkinProfile({
+                skinType: message.profileAction.skinType,
+                concerns: message.profileAction.concerns,
+                notes: message.profileAction.notes,
+            });
+            setSessions((prev) =>
+                prev.map((s) => ({
+                    ...s,
+                    messages: s.messages.map((m) =>
+                        m.id === message.id ? { ...m, profileActionApplied: true } : m
+                    ),
+                }))
+            );
+        } catch (e) {
+            console.warn('Cilt profili uygulanamadı:', e);
+            Alert.alert('Hata', 'Cilt profili güncellenirken bir sorun oluştu. Lütfen tekrar dene.');
+        } finally {
+            setApplyingId(null);
+        }
+    };
+
     const sortedSessions = [...sessions].sort((a, b) => b.updatedAt - a.updatedAt);
     const Wrapper = Platform.OS === 'ios' ? KeyboardAvoidingView : View;
     const wrapperProps =
@@ -614,6 +716,7 @@ export default function AssistantScreen({ navigation, route }) {
                             onSaveEdit={saveInlineEdit}
                             onLongPressMessage={openMessageMenu}
                             onApplyAction={handleApplyAction}
+                            onApplyProfileAction={handleApplyProfileAction}
                             applyingId={applyingId}
                         />
                     )}
@@ -959,6 +1062,28 @@ const styles = StyleSheet.create({
     },
     applyBtnText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
     applyBtnDoneText: { color: COLORS.primary },
+    profilePreview: { marginBottom: 10 },
+    profileRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 6 },
+    profileLabel: { fontSize: 12, fontWeight: '600', color: COLORS.textSecondary, marginRight: 6 },
+    profileBadge: {
+        backgroundColor: COLORS.primaryLight,
+        paddingHorizontal: 9,
+        paddingVertical: 3,
+        borderRadius: 8,
+    },
+    profileBadgeText: { fontSize: 12, fontWeight: '700', color: COLORS.primary },
+    profileConcernsWrap: { flexDirection: 'row', flexWrap: 'wrap', marginBottom: 4 },
+    profileConcernChip: {
+        backgroundColor: COLORS.background,
+        borderWidth: 1,
+        borderColor: COLORS.border,
+        paddingHorizontal: 8,
+        paddingVertical: 3,
+        borderRadius: 10,
+        marginRight: 6,
+        marginBottom: 4,
+    },
+    profileConcernText: { fontSize: 11, fontWeight: '600', color: COLORS.text },
     typing: { fontSize: 14, color: COLORS.textSecondary, fontStyle: 'italic' },
     typingStandalone: {
         marginTop: 8,

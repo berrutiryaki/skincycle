@@ -4,6 +4,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS } from '../theme';
 import { GROUP_META, getActiveById } from '../utils/routineUtils';
+import { isItemPaused } from '../services/storageService';
 
 /**
  * Sabah / Akşam rutini için adım adım akış ekranı.
@@ -34,10 +35,11 @@ export default function RoutineRunnerModal({
   }, [visible, group?.id]);
 
   if (!group) return null;
+  const activeSteps = (steps || []).filter((s) => !isItemPaused(s));
   const meta = GROUP_META[group.id];
-  const step = steps[index];
+  const step = activeSteps[index];
   const choice = step ? choices[step.key] : null;
-  const isLast = index === steps.length - 1;
+  const isLast = index === activeSteps.length - 1;
 
   const choose = (status) => setChoices((c) => ({ ...c, [step.key]: status }));
 
@@ -49,7 +51,7 @@ export default function RoutineRunnerModal({
     }
     setSaving(true);
     try {
-      await onComplete(steps.map((s) => ({ step: s, status: choices[s.key] })));
+      await onComplete(activeSteps.map((s) => ({ step: s, status: choices[s.key] })));
     } finally {
       setSaving(false);
     }
@@ -84,14 +86,14 @@ export default function RoutineRunnerModal({
         </TouchableOpacity>
       </View>
     );
-  } else if (steps.length === 0) {
+  } else if (activeSteps.length === 0) {
     body = (
       <View style={styles.center}>
         <Text style={styles.bigEmoji}>🌿</Text>
         <Text style={styles.doneTitle}>Bugün için adım yok</Text>
         <Text style={styles.doneDesc}>
-          Bu rutinde bugüne uyan bir adım bulunmuyor. Düzenle ekranından adım
-          ekleyebilir ya da bir hatırlatıcı bağlayabilirsin.
+          Bu rutinde bugüne uyan aktif bir adım bulunmuyor. Düzenle ekranından adım
+          ekleyebilir ya da duraklatılmış adımları açabilirsin.
         </Text>
         {sosNote}
         <TouchableOpacity style={[styles.primaryBtn, { alignSelf: 'stretch' }]} onPress={onClose}>
@@ -105,11 +107,11 @@ export default function RoutineRunnerModal({
       <>
         <View style={styles.progressTrack}>
           <View
-            style={[styles.progressFill, { width: `${((index + 1) / steps.length) * 100}%` }]}
+            style={[styles.progressFill, { width: `${((index + 1) / activeSteps.length) * 100}%` }]}
           />
         </View>
         <Text style={styles.stepCounter}>
-          Adım {index + 1} / {steps.length}
+          Adım {index + 1} / {activeSteps.length}
         </Text>
 
         <ScrollView contentContainerStyle={{ paddingBottom: 16 }}>

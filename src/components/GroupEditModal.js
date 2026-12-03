@@ -19,7 +19,9 @@ import db from '../data/ingredientsDb.json';
 import TimePicker from './TimePicker';
 import Chip from './Chip';
 import RepeatSettings from './RepeatSettings';
+import PauseModal from './PauseModal';
 import { generateUsageNote } from '../services/assistantService';
+import { formatPauseLabel, isItemPaused } from '../services/storageService';
 import {
   DAY_LABELS,
   GROUP_META,
@@ -38,6 +40,7 @@ export default function GroupEditModal({ visible, group, routines, onClose, onSa
   const [draft, setDraft] = useState(null);
   const [form, setForm] = useState(emptyForm);
   const [editingStepId, setEditingStepId] = useState(null);
+  const [pausingStep, setPausingStep] = useState(null);
   const [noteLoading, setNoteLoading] = useState(false);
   const [error, setError] = useState('');
   const scrollRef = useRef(null);
@@ -49,6 +52,7 @@ export default function GroupEditModal({ visible, group, routines, onClose, onSa
     setDraft({ ...group, steps: syncGroupSteps(group, routines) });
     setForm(emptyForm);
     setEditingStepId(null);
+    setPausingStep(null);
     setNoteLoading(false);
     setError('');
   }, [visible, group?.id]);
@@ -94,6 +98,30 @@ export default function GroupEditModal({ visible, group, routines, onClose, onSa
         scrollRef.current?.scrollTo({ y: Math.max(0, addBoxYRef.current - 12), animated: true });
       }, 60);
     }
+  };
+
+  const toggleStepPause = (step) => {
+    if (isItemPaused(step)) {
+      // Duraklatılmış adım tek dokunuşla modal sormadan hemen aktifleşir
+      setDraft((d) => ({
+        ...d,
+        steps: d.steps.map((s) =>
+          s.id === step.id ? { ...s, paused: false, pausedUntil: null } : s
+        ),
+      }));
+      return;
+    }
+    setPausingStep(step);
+  };
+
+  const confirmStepPause = ({ paused, pausedUntil }) => {
+    if (!pausingStep) return;
+    const targetId = pausingStep.id;
+    setDraft((d) => ({
+      ...d,
+      steps: d.steps.map((s) => (s.id === targetId ? { ...s, paused, pausedUntil } : s)),
+    }));
+    setPausingStep(null);
   };
 
   const cancelEditStep = () => {
@@ -255,6 +283,9 @@ export default function GroupEditModal({ visible, group, routines, onClose, onSa
               const daysLabel = linked ? stepDaysText(linkedRoutine) : stepDaysText(s);
               const note = linked ? linkedRoutine.note : s.note;
               const isEditingThis = !linked && editingStepId === s.id;
+              const pauseTarget = linked ? linkedRoutine : s;
+              const pausedNow = isItemPaused(pauseTarget);
+              const pauseLabel = formatPauseLabel(pauseTarget);
 
               const content = (
                 <>
@@ -269,12 +300,24 @@ export default function GroupEditModal({ visible, group, routines, onClose, onSa
                     )}
                   </View>
                   <Text style={styles.stepMeta}>{daysLabel}</Text>
+                  {pausedNow && !!pauseLabel && (
+                    <View style={styles.stepPausedTag}>
+                      <Text style={styles.stepPausedText}>⏸ {pauseLabel}</Text>
+                    </View>
+                  )}
                   {!!note && <Text style={styles.stepNote}>📝 {note}</Text>}
                 </>
               );
 
               return (
-                <View key={s.id} style={[styles.stepRow, isEditingThis && styles.stepRowEditing]}>
+                <View
+                  key={s.id}
+                  style={[
+                    styles.stepRow,
+                    pausedNow && styles.stepRowPaused,
+                    isEditingThis && styles.stepRowEditing,
+                  ]}
+                >
                   <Text style={styles.stepIndex}>{i + 1}</Text>
                   {linked ? (
                     <View style={{ flex: 1, paddingRight: 8 }}>{content}</View>
@@ -290,7 +333,7 @@ export default function GroupEditModal({ visible, group, routines, onClose, onSa
                   <TouchableOpacity onPress={() => moveStep(i, -1)} disabled={i === 0} hitSlop={6}>
                     <Ionicons
                       name="arrow-up"
-                      size={20}
+                      size={19}
                       color={i === 0 ? COLORS.border : COLORS.primary}
                     />
                   </TouchableOpacity>
@@ -298,22 +341,36 @@ export default function GroupEditModal({ visible, group, routines, onClose, onSa
                     onPress={() => moveStep(i, 1)}
                     disabled={i === draft.steps.length - 1}
                     hitSlop={6}
-                    style={{ marginHorizontal: 8 }}
+                    style={{ marginHorizontal: 7 }}
                   >
                     <Ionicons
                       name="arrow-down"
-                      size={20}
+                      size={19}
                       color={i === draft.steps.length - 1 ? COLORS.border : COLORS.primary}
                     />
                   </TouchableOpacity>
                   {!linked && (
                     <TouchableOpacity
+                      onPress={() => toggleStepPause(s)}
+                      hitSlop={6}
+                      style={{ marginRight: 7 }}
+                      accessibilityLabel={pausedNow ? 'Adımı devam ettir' : 'Adımı duraklat'}
+                    >
+                      <Ionicons
+                        name={pausedNow ? 'play-circle-outline' : 'pause-circle-outline'}
+                        size={20}
+                        color={pausedNow ? COLORS.primary : COLORS.warning}
+                      />
+                    </TouchableOpacity>
+                  )}
+                  {!linked && (
+                    <TouchableOpacity
                       onPress={() => startEditStep(s)}
                       hitSlop={6}
-                      style={{ marginRight: 8 }}
+                      style={{ marginRight: 7 }}
                       accessibilityLabel="Adımı düzenle"
                     >
-                      <Ionicons name="create-outline" size={20} color={COLORS.primary} />
+                      <Ionicons name="create-outline" size={19} color={COLORS.primary} />
                     </TouchableOpacity>
                   )}
                   <TouchableOpacity
@@ -323,7 +380,7 @@ export default function GroupEditModal({ visible, group, routines, onClose, onSa
                   >
                     <Ionicons
                       name={linked ? 'close-circle-outline' : 'trash-outline'}
-                      size={20}
+                      size={19}
                       color={COLORS.danger}
                     />
                   </TouchableOpacity>
@@ -470,6 +527,13 @@ export default function GroupEditModal({ visible, group, routines, onClose, onSa
           </View>
         </View>
       </KeyboardAvoidingView>
+
+      <PauseModal
+        visible={!!pausingStep}
+        itemName={pausingStep?.name}
+        onClose={() => setPausingStep(null)}
+        onConfirm={confirmStepPause}
+      />
     </Modal>
   );
 }
@@ -544,6 +608,16 @@ const styles = StyleSheet.create({
     borderColor: COLORS.primary,
     backgroundColor: COLORS.primaryLight,
   },
+  stepRowPaused: { opacity: 0.65 },
+  stepPausedTag: {
+    alignSelf: 'flex-start',
+    marginTop: 4,
+    backgroundColor: COLORS.warningLight,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  stepPausedText: { fontSize: 10, fontWeight: '700', color: COLORS.warning },
   stepIndex: {
     width: 24,
     height: 24,

@@ -11,11 +11,16 @@ import {
   normalizeRoutine,
 } from '../utils/routineUtils';
 import {
+  filterActiveForDay,
   getCompletionLogs,
   getGroups,
   getNotificationsEnabled,
   getRoutines,
   getSosMode,
+  isItemPaused,
+  resolveExpiredPauses,
+  saveGroups,
+  saveRoutines,
 } from './storageService';
 
 const CHANNEL_ID = 'routines';
@@ -294,12 +299,20 @@ export const syncAllNotifications = async (params = null) => {
     logs = loadedLogs;
   }
 
+  // Süresi dolmuş duraklatmaları otomatik olarak tekrar aktif yap
+  const now = Date.now();
+  const resolved = resolveExpiredPauses(routines, groups, now);
+  routines = resolved.routines;
+  groups = resolved.groups;
+  if (resolved.changed) {
+    await Promise.all([saveRoutines(routines), saveGroups(groups)]);
+  }
+
   // Uygulama geneli bildirim anahtarı kapalıysa tüm bildirimleri temizleyip çık
   const notificationsEnabled = await getNotificationsEnabled();
   if (!notificationsEnabled) {
     const clearedRoutines = routines.map((r) => ({
       ...r,
-      paused: r.location === 'standalone' && sosActive && r.category === 'active',
       notificationIds: [],
       backupIds: {},
       snoozeId: null,
@@ -323,10 +336,11 @@ export const syncAllNotifications = async (params = null) => {
   const nextRoutines = [];
   for (const r of routines) {
     const linked = r.location !== 'standalone';
-    const paused = !linked && sosActive && r.category === 'active';
+    const sosPaused = !linked && sosActive && r.category === 'active';
+    const userPaused = isItemPaused(r, now);
     let notificationIds = [];
     let backupIds = {};
-    if (!linked && !paused && r.days.length > 0 && (await canSchedule())) {
+    if (!linked && !sosPaused && !userPaused && r.days.length > 0 && (await canSchedule())) {
       notificationIds = await scheduleRoutineMain(r);
       backupIds = await scheduleBackups({
         content: routineContent(r, { body: r.note ? `Hatırlatma: ${r.note}` : 'Hatırlatma: henüz yapmadın.' }),
@@ -338,7 +352,8 @@ export const syncAllNotifications = async (params = null) => {
         doneToday: isRoutineDoneOn(logs, todayKey, r.id),
       });
     }
-    nextRoutines.push({ ...r, paused, notificationIds, backupIds, snoozeId: null });
+    // Kullanıcının süreli/süresiz paused & pausedUntil değerlerini SOS durumuyla ezme
+    nextRoutines.push({ ...r, notificationIds, backupIds, snoozeId: null });
   }
 
   const nextGroups = {};
@@ -347,7 +362,8 @@ export const syncAllNotifications = async (params = null) => {
     let notificationIds = [];
     let backupIds = {};
     if (g.enabled) {
-      const days = getGroupDays(g, nextRoutines, sosActive);
+      const { activeGroup, activeRoutines } = filterActiveForDay(g, nextRoutines, now);
+      const days = getGroupDays(activeGroup, activeRoutines, sosActive);
       if (days.length > 0 && (await canSchedule())) {
         notificationIds = await scheduleGroupMain(g, days);
         backupIds = await scheduleBackups({

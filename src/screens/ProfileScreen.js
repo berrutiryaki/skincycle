@@ -168,8 +168,14 @@ export default function ProfileScreen({ navigation }) {
   useEffect(() => {
     loadAll();
     const unsubscribe = navigation?.addListener('focus', loadAll);
+    const unsubTab = navigation?.addListener('tabPress', () => {
+      if (navigation.isFocused()) {
+        setActiveSection(null);
+      }
+    });
     return () => {
       unsubscribe?.();
+      unsubTab?.();
       if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
       if (accountSavedTimerRef.current) clearTimeout(accountSavedTimerRef.current);
       if (noteDebounceRef.current) clearTimeout(noteDebounceRef.current);
@@ -797,6 +803,18 @@ export default function ProfileScreen({ navigation }) {
             onChangeText={handleNotesChange}
             onBlur={handleNotesBlur}
           />
+
+          <TouchableOpacity
+            style={styles.aiSkinBtn}
+            onPress={() =>
+              navigation?.navigate('Cilt Asistanı', {
+                autoPrompt:
+                  'Cilt tipimi ve hassasiyetlerimi tam bilmiyorum. Bana 3 kısa soru sorup cevaplarıma göre cilt profilimi belirleyip kaydedebilir misin?',
+              })
+            }
+          >
+            <Text style={styles.aiSkinBtnText}>✨ Cilt Tipimi Bilmiyorum / AI ile Belirle</Text>
+          </TouchableOpacity>
         </View>
       )}
 
@@ -1431,6 +1449,17 @@ const styles = StyleSheet.create({
     color: COLORS.text,
   },
   noteInput: { minHeight: 68, textAlignVertical: 'top' },
+  aiSkinBtn: {
+    marginTop: 14,
+    backgroundColor: COLORS.primaryLight,
+    borderWidth: 1,
+    borderColor: COLORS.primary,
+    borderRadius: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    alignItems: 'center',
+  },
+  aiSkinBtnText: { color: COLORS.primary, fontSize: 13, fontWeight: '700', textAlign: 'center' },
   primaryFullBtn: {
     marginTop: 16,
     backgroundColor: COLORS.primary,

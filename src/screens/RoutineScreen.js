@@ -8,6 +8,7 @@ import {
   Alert,
   StyleSheet,
 } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { COLORS } from '../theme';
 import {
   getRoutines,
@@ -21,6 +22,9 @@ import {
   addCompletionEntries,
   replaceGroupCompletionEntries,
   removeCompletionEntry,
+  isItemPaused,
+  resolveExpiredPauses,
+  filterActiveForDay,
 } from '../services/storageService';
 import {
   syncAllNotifications,
@@ -32,7 +36,9 @@ import {
 } from '../services/notificationService';
 import {
   GROUP_IDS,
+  GROUP_META,
   findConflicts,
+  formatTime,
   getStepsForDay,
   getTodayIndex,
   isGroupDoneOn,
@@ -46,9 +52,9 @@ import {
 import RoutineCard from '../components/RoutineCard';
 import AddRoutineModal from '../components/AddRoutineModal';
 import WeekStrip from '../components/WeekStrip';
-import GroupCard from '../components/GroupCard';
 import GroupEditModal from '../components/GroupEditModal';
 import RoutineRunnerModal from '../components/RoutineRunnerModal';
+import PauseModal from '../components/PauseModal';
 
 const SYNC_INTERVAL_MS = 30 * 60 * 1000;
 let lastSyncAt = 0;
@@ -61,6 +67,73 @@ const enqueue = (task) => {
   return run;
 };
 
+/** Sabah / Akşam rutini özet kartı (tamamlandığında buton "✓ Tamamlandı • Tekrarla" olur). */
+function RoutineGroupCard({
+  group,
+  stepCount,
+  skippedCount,
+  doneToday,
+  onToggle,
+  onStart,
+  onEdit,
+}) {
+  const meta = GROUP_META[group.id];
+
+  return (
+    <View style={[styles.groupCard, !group.enabled && styles.groupCardOff]}>
+      <View style={styles.groupHeader}>
+        <Ionicons name={meta.icon} size={22} color={COLORS.primary} />
+        <Text style={styles.groupName}>{group.name}</Text>
+        <Switch
+          value={group.enabled}
+          onValueChange={onToggle}
+          trackColor={{ false: COLORS.border, true: COLORS.primary }}
+          thumbColor="#FFFFFF"
+        />
+      </View>
+
+      <View style={styles.groupTimeRow}>
+        <Ionicons name="time-outline" size={16} color={COLORS.textSecondary} />
+        <Text style={styles.groupTime}>{formatTime(group.hour, group.minute)}</Text>
+        {group.repeatCount > 0 && (
+          <Text style={styles.groupRepeat}>
+            • Tekrar: {group.repeatCount} kez / {group.repeatInterval} dk
+          </Text>
+        )}
+        {!group.enabled && <Text style={styles.groupOffText}>• Bildirim kapalı</Text>}
+      </View>
+
+      <Text style={styles.groupSteps}>
+        Bugün {stepCount} adım
+        {skippedCount > 0 ? ` (SOS nedeniyle ${skippedCount} adım atlanır)` : ''}
+      </Text>
+
+      <View style={styles.groupActions}>
+        <TouchableOpacity
+          style={[
+            styles.groupBtn,
+            doneToday ? styles.groupBtnDone : styles.groupBtnPrimary,
+          ]}
+          onPress={onStart}
+        >
+          {doneToday ? (
+            <Text style={styles.groupBtnDoneText}>✓ Tamamlandı • Tekrarla</Text>
+          ) : (
+            <>
+              <Ionicons name="play" size={14} color="#FFFFFF" />
+              <Text style={styles.groupBtnPrimaryText}>Başlat</Text>
+            </>
+          )}
+        </TouchableOpacity>
+        <TouchableOpacity style={[styles.groupBtn, styles.groupBtnGhost]} onPress={onEdit}>
+          <Ionicons name="create-outline" size={16} color={COLORS.primary} />
+          <Text style={styles.groupBtnGhostText}>Düzenle</Text>
+        </TouchableOpacity>
+      </View>
+    </View>
+  );
+}
+
 const loadAll = async () => {
   const [routines, groups, sosActive, logs] = await Promise.all([
     getRoutines(),
@@ -69,22 +142,33 @@ const loadAll = async () => {
     getCompletionLogs(),
   ]);
   const normalized = routines.map(normalizeRoutine);
+  const reconciled = reconcileGroups(groups, normalized);
+  const resolved = resolveExpiredPauses(normalized, reconciled);
+  if (resolved.changed) {
+    await Promise.all([saveRoutines(resolved.routines), saveGroups(resolved.groups)]);
+  }
   return {
-    routines: normalized,
-    groups: reconcileGroups(groups, normalized),
+    routines: resolved.routines,
+    groups: resolved.groups,
     sosActive,
     logs,
+    expiredReactivated: resolved.changed,
   };
 };
 
-/** Senkron sonucundaki bildirim kimliklerini güncel verinin üstüne işler. */
+/** Senkron sonucundaki bildirim kimliklerini ve süresi dolan duraklatmaları güncel verinin üstüne işler. */
 const mergeSync = (cur, res) => {
   const byId = new Map(res.routines.map((r) => [r.id, r]));
   const groups = { ...cur.groups };
   GROUP_IDS.forEach((id) => {
     const s = res.groups[id];
     if (s && groups[id]) {
-      groups[id] = { ...groups[id], notificationIds: s.notificationIds, backupIds: s.backupIds };
+      groups[id] = {
+        ...groups[id],
+        steps: s.steps ?? groups[id].steps,
+        notificationIds: s.notificationIds,
+        backupIds: s.backupIds,
+      };
     }
   });
   return {
@@ -99,6 +183,7 @@ const mergeSync = (cur, res) => {
             backupIds: s.backupIds,
             snoozeId: s.snoozeId,
             paused: s.paused,
+            pausedUntil: s.pausedUntil ?? null,
           }
         : r;
     }),
@@ -117,7 +202,9 @@ export default function RoutineScreen({ navigation }) {
   const [modalVisible, setModalVisible] = useState(false);
   const [editingRoutine, setEditingRoutine] = useState(null);
   const [editingGroupId, setEditingGroupId] = useState(null);
+  const [pausingRoutine, setPausingRoutine] = useState(null);
   const [runner, setRunner] = useState({ visible: false, group: null, steps: [], sosSkipped: [] });
+  const listRef = useRef(null);
 
   const { routines, groups, sosActive, logs } = data;
 
@@ -148,15 +235,28 @@ export default function RoutineScreen({ navigation }) {
     const reload = async () => {
       const loaded = await loadAll();
       if (!alive) return;
-      commit(loaded);
-      if (Date.now() - lastSyncAt > SYNC_INTERVAL_MS) runSync();
+      commit({
+        routines: loaded.routines,
+        groups: loaded.groups,
+        sosActive: loaded.sosActive,
+        logs: loaded.logs,
+      });
+      if (loaded.expiredReactivated || Date.now() - lastSyncAt > SYNC_INTERVAL_MS) {
+        runSync();
+      }
     };
 
     reload();
     const unsubscribe = navigation?.addListener('focus', reload);
+    const unsubTab = navigation?.addListener('tabPress', () => {
+      if (navigation.isFocused()) {
+        listRef.current?.scrollToOffset({ offset: 0, animated: true });
+      }
+    });
     return () => {
       alive = false;
       unsubscribe?.();
+      unsubTab?.();
     };
   }, [navigation]);
 
@@ -164,14 +264,15 @@ export default function RoutineScreen({ navigation }) {
 
   const openRunner = async (groupId) => {
     const [gs, rs, sos] = await Promise.all([getGroups(), getRoutines(), getSosMode()]);
-    const group = gs[groupId];
+    const normalized = rs.map(normalizeRoutine);
+    const resolved = resolveExpiredPauses(normalized, reconcileGroups(gs, normalized));
+    if (resolved.changed) {
+      await Promise.all([saveRoutines(resolved.routines), saveGroups(resolved.groups)]);
+    }
+    const group = resolved.groups[groupId];
     if (!group) return;
-    const { steps, sosSkipped } = getStepsForDay(
-      group,
-      rs.map(normalizeRoutine),
-      getTodayIndex(),
-      sos
-    );
+    const { activeGroup, activeRoutines } = filterActiveForDay(group, resolved.routines);
+    const { steps, sosSkipped } = getStepsForDay(activeGroup, activeRoutines, getTodayIndex(), sos);
     setRunner({ visible: true, group, steps, sosSkipped });
   };
 
@@ -249,7 +350,7 @@ export default function RoutineScreen({ navigation }) {
     } else {
       nextRoutines = [
         ...cur.routines,
-        normalizeRoutine({ ...form, id: Date.now().toString() }),
+        normalizeRoutine({ ...form, id: Date.now().toString(), paused: false, pausedUntil: null }),
       ];
     }
     const nextGroups = reconcileGroups(cur.groups, nextRoutines);
@@ -296,6 +397,30 @@ export default function RoutineScreen({ navigation }) {
         },
       },
     ]);
+  };
+
+  // Süreli / süresiz duraklatma (duraklatılmışsa modal sormadan hemen aç)
+  const handleTogglePause = async (routine) => {
+    if (isItemPaused(routine)) {
+      const cur = dataRef.current;
+      const nextRoutines = cur.routines.map((r) =>
+        r.id === routine.id ? { ...r, paused: false, pausedUntil: null } : r
+      );
+      await update({ ...cur, routines: nextRoutines }, { sync: true });
+      return;
+    }
+    setPausingRoutine(routine);
+  };
+
+  const confirmPauseRoutine = async ({ paused, pausedUntil }) => {
+    if (!pausingRoutine) return;
+    const targetId = pausingRoutine.id;
+    setPausingRoutine(null);
+    const cur = dataRef.current;
+    const nextRoutines = cur.routines.map((r) =>
+      r.id === targetId ? { ...r, paused, pausedUntil } : r
+    );
+    await update({ ...cur, routines: nextRoutines }, { sync: true });
   };
 
   // ✓ Yaptım / ✓ Yapıldı (toggle):
@@ -377,9 +502,10 @@ export default function RoutineScreen({ navigation }) {
 
       {GROUP_IDS.map((id) => {
         const group = groups[id];
-        const info = getStepsForDay(group, routines, todayIdx, sosActive);
+        const { activeGroup, activeRoutines } = filterActiveForDay(group, routines);
+        const info = getStepsForDay(activeGroup, activeRoutines, todayIdx, sosActive);
         return (
-          <GroupCard
+          <RoutineGroupCard
             key={id}
             group={group}
             stepCount={info.steps.length}
@@ -411,18 +537,21 @@ export default function RoutineScreen({ navigation }) {
   return (
     <View style={styles.container}>
       <FlatList
+        ref={listRef}
         data={routines}
         keyExtractor={(item) => item.id}
         ListHeaderComponent={header}
         renderItem={({ item }) => (
           <RoutineCard
             routine={item}
+            sosPaused={sosActive && item.location === 'standalone' && item.category === 'active'}
             scheduledToday={item.days.includes(todayIdx)}
             doneToday={isRoutineDoneOn(logs, todayKey, item.id)}
             onEdit={openEdit}
             onDelete={deleteRoutine}
             onDone={toggleDone}
             onSnooze={snooze}
+            onTogglePause={handleTogglePause}
           />
         )}
         contentContainerStyle={{ paddingBottom: 90 }}
@@ -461,6 +590,13 @@ export default function RoutineScreen({ navigation }) {
         onClose={() => setRunner((r) => ({ ...r, visible: false }))}
         onComplete={completeRunner}
       />
+
+      <PauseModal
+        visible={!!pausingRoutine}
+        itemName={pausingRoutine?.productName}
+        onClose={() => setPausingRoutine(null)}
+        onConfirm={confirmPauseRoutine}
+      />
     </View>
   );
 }
@@ -480,6 +616,42 @@ const styles = StyleSheet.create({
   sosCardOn: { backgroundColor: COLORS.dangerLight, borderColor: COLORS.danger },
   sosTitle: { fontSize: 16, fontWeight: '700', color: COLORS.text },
   sosDesc: { fontSize: 13, color: COLORS.textSecondary, marginTop: 4, lineHeight: 18 },
+  groupCard: {
+    backgroundColor: COLORS.surface,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    padding: 16,
+    marginBottom: 12,
+  },
+  groupCardOff: { opacity: 0.75 },
+  groupHeader: { flexDirection: 'row', alignItems: 'center' },
+  groupName: { flex: 1, marginLeft: 8, fontSize: 16, fontWeight: '700', color: COLORS.text },
+  groupTimeRow: { flexDirection: 'row', alignItems: 'center', marginTop: 6, flexWrap: 'wrap' },
+  groupTime: { marginLeft: 6, fontSize: 14, fontWeight: '600', color: COLORS.text },
+  groupRepeat: { marginLeft: 8, fontSize: 12, color: COLORS.textSecondary },
+  groupOffText: { marginLeft: 8, fontSize: 12, color: COLORS.warning },
+  groupSteps: { marginTop: 8, fontSize: 13, color: COLORS.textSecondary },
+  groupActions: { flexDirection: 'row', marginTop: 12 },
+  groupBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 10,
+    borderRadius: 12,
+  },
+  groupBtnPrimary: { backgroundColor: COLORS.primary, marginRight: 8 },
+  groupBtnPrimaryText: { color: '#FFFFFF', fontWeight: '700', marginLeft: 6 },
+  groupBtnDone: {
+    backgroundColor: COLORS.primaryLight,
+    borderWidth: 1,
+    borderColor: COLORS.primary,
+    marginRight: 8,
+  },
+  groupBtnDoneText: { color: COLORS.primary, fontWeight: '700', fontSize: 13 },
+  groupBtnGhost: { backgroundColor: COLORS.primaryLight, marginLeft: 8 },
+  groupBtnGhostText: { color: COLORS.primary, fontWeight: '700', marginLeft: 6 },
   aiReviewBtn: {
     backgroundColor: COLORS.primaryLight,
     borderWidth: 1,

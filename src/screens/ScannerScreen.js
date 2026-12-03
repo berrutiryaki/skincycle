@@ -255,19 +255,28 @@ export default function ScannerScreen({ navigation }) {
     setRoutineData({ groups, routines: rawRoutines.map(normalizeRoutine) });
   }, []);
 
-  useEffect(() => {
-    loadLocalData();
-    const unsubscribe = navigation?.addListener('focus', loadLocalData);
-    return () => unsubscribe?.();
-  }, [navigation, loadLocalData]);
-
-  const clearResult = () => {
+  const clearResult = useCallback(() => {
     setResult(null);
     setActiveScan(null);
     setTitleInput('');
     setFilter('all');
     setAddedToProducts(false);
-  };
+  }, []);
+
+  useEffect(() => {
+    loadLocalData();
+    const unsubscribe = navigation?.addListener('focus', loadLocalData);
+    const unsubTab = navigation?.addListener('tabPress', () => {
+      if (navigation.isFocused()) {
+        clearResult();
+        scrollRef.current?.scrollTo({ y: 0, animated: true });
+      }
+    });
+    return () => {
+      unsubscribe?.();
+      unsubTab?.();
+    };
+  }, [navigation, loadLocalData, clearResult]);
 
   const handlePicked = (res) => {
     if (res.canceled || !res.assets?.length) return;

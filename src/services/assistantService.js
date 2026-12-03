@@ -48,7 +48,20 @@ Kullanıcı açıkça bir rutin oluşturmanı, bir adım eklemeni veya mevcut sa
 - Gün numaraları: 0=Pazartesi, 1=Salı, 2=Çarşamba, 3=Perşembe, 4=Cuma, 5=Cumartesi, 6=Pazar (her gün için [0,1,2,3,4,5,6]).
 - Mevcut bir rutine adım eklerken veya sırasını düzenlerken, önceden [BAĞLI_ID: ...] ile bağlı olan adımları normal adıma dönüştürme; JSON içindeki steps dizisinde mutlaka "linkedId": "..." alanıyla koru.
 - "note" alanına ASLA gün bilgisi ("Her gün", "Pzt, Sal" vb.) yazma; gerçek bir kullanım talimatı yoksa "note": "" bırak.
-- Kullanıcı sadece soru soruyor, bilgi istiyor veya mevcut rutinini yorumlatıyorsa bu bloğu KESİNLİKLE ekleme.`;
+- Kullanıcı sadece soru soruyor, bilgi istiyor veya mevcut rutinini yorumlatıyorsa bu bloğu KESİNLİKLE ekleme.
+
+CİLT PROFİLİ AKSİYONU KURALI:
+Kullanıcı cilt tipini belirlemek veya mevcut cilt profilini güncellemek istediğinde, yeterli bilgiye ulaştığında (gerekirse önce 2-3 kısa soru sorup cevap aldıktan sonra) önce normal kısa Türkçe değerlendirmeni yaz; ardından yanıtının en sonuna YALNIZCA şu etiketler arasında geçerli bir JSON bloğu ekle:
+<<<PROFILE_ACTION>>>
+{
+  "summary": "Kısa Türkçe özet (örn: Cilt profilin Karma + Akneye meyilli olarak güncellenecek)",
+  "skinType": "Yağlı" | "Kuru" | "Karma" | "Normal",
+  "concerns": ["Akneye meyilli", "Mantar aknesi hassasiyeti", "Hassas bariyer", "Parfüm/Alkol istemiyorum", "Leke odaklı"],
+  "notes": "Kullanıcının belirttiği kısa özet not (isteğe bağlı)"
+}
+<<<END_PROFILE_ACTION>>>
+- "concerns" dizisinde YALNIZCA yukarıdaki 5 geçerli etiketten kullanıcıya uygun olanları kullan.
+- Henüz soru soruyorsan ve kullanıcıdan cevap almadıysan bu bloğu ekleme.`;
 
 const USAGE_NOTE_SYSTEM_PROMPT = `Sen SkinCycle uygulamasının cilt bakımı uzmanısın.
 Verilen kozmetik ürün veya aktif içerik için en fazla 1-2 kısa cümlelik pratik, net Türkçe kullanım uyarısı/notu yaz (örnek: "Kuru cilde ince tabaka sür, ardından nemlendirici uygula.").
@@ -337,23 +350,81 @@ const normalizeAction = (parsed, routines = []) => {
   };
 };
 
+const VALID_SKIN_TYPES = ['Yağlı', 'Kuru', 'Karma', 'Normal'];
+const VALID_CONCERNS = [
+  'Akneye meyilli',
+  'Mantar aknesi hassasiyeti',
+  'Hassas bariyer',
+  'Parfüm/Alkol istemiyorum',
+  'Leke odaklı',
+];
+
+const normalizeProfileAction = (parsed) => {
+  if (!parsed || typeof parsed !== 'object') return null;
+  const norm = (s) => String(s ?? '').trim().toLocaleLowerCase('tr-TR');
+  const skinType =
+    VALID_SKIN_TYPES.find((t) => norm(t) === norm(parsed.skinType)) ?? null;
+  const rawConcerns = Array.isArray(parsed.concerns) ? parsed.concerns : [];
+  const concerns = [
+    ...new Set(
+      rawConcerns
+        .map((c) => VALID_CONCERNS.find((v) => norm(v) === norm(c)))
+        .filter(Boolean)
+    ),
+  ];
+  const notes = String(parsed.notes ?? '').trim();
+  if (!skinType && concerns.length === 0 && !notes) return null;
+
+  const summaryParts = [];
+  if (skinType) summaryParts.push(skinType);
+  if (concerns.length > 0) summaryParts.push(concerns.join(', '));
+  const defaultSummary =
+    summaryParts.length > 0
+      ? `Cilt profilin ${summaryParts.join(' + ')} olarak güncellenecek`
+      : 'Cilt profilin güncellenecek';
+
+  return {
+    summary: String(parsed.summary ?? '').trim() || defaultSummary,
+    skinType,
+    concerns,
+    notes,
+  };
+};
+
 const extractRoutineAction = (raw, routines = []) => {
-  const str = String(raw ?? '');
-  const match = str.match(/<<<ROUTINE_ACTION>>>([\s\S]*?)<<<END_ACTION>>>/);
-  if (!match) {
-    return { text: cleanText(str), action: null };
-  }
-  const visibleRaw = str.replace(match[0], '').trim();
-  const jsonBody = match[1].replace(/```json|```/gi, '').trim();
+  let working = String(raw ?? '');
+
   let action = null;
-  try {
-    action = normalizeAction(JSON.parse(jsonBody), routines);
-  } catch (e) {
-    console.warn('Rutin aksiyonu JSON ayrıştırılamadı:', e?.message);
-    action = null;
+  const routineMatch = working.match(/<<<ROUTINE_ACTION>>>([\s\S]*?)<<<END_ACTION>>>/);
+  if (routineMatch) {
+    working = working.replace(routineMatch[0], '').trim();
+    const jsonBody = routineMatch[1].replace(/```json|```/gi, '').trim();
+    try {
+      action = normalizeAction(JSON.parse(jsonBody), routines);
+    } catch (e) {
+      console.warn('Rutin aksiyonu JSON ayrıştırılamadı:', e?.message);
+      action = null;
+    }
   }
-  const text = cleanText(visibleRaw) || (action ? action.summary : '');
-  return { text, action };
+
+  let profileAction = null;
+  const profileMatch = working.match(/<<<PROFILE_ACTION>>>([\s\S]*?)<<<END_PROFILE_ACTION>>>/);
+  if (profileMatch) {
+    working = working.replace(profileMatch[0], '').trim();
+    const jsonBody = profileMatch[1].replace(/```json|```/gi, '').trim();
+    try {
+      profileAction = normalizeProfileAction(JSON.parse(jsonBody));
+    } catch (e) {
+      console.warn('Profil aksiyonu JSON ayrıştırılamadı:', e?.message);
+      profileAction = null;
+    }
+  }
+
+  const text =
+    cleanText(working) ||
+    (action ? action.summary : '') ||
+    (profileAction ? profileAction.summary : '');
+  return { text, action, profileAction };
 };
 
 const getOfflineFallback = (lastUserText) => {
@@ -456,7 +527,7 @@ const runWithModelPool = async ({ keys, buildPayload, logLabel, externalSignal }
 
 export const askAssistant = async (messages, externalSignal) => {
   if (externalSignal?.aborted) {
-    return { isError: false, aborted: true, text: '', action: null };
+    return { isError: false, aborted: true, text: '', action: null, profileAction: null };
   }
 
   const keys = getApiKeys();
@@ -465,18 +536,19 @@ export const askAssistant = async (messages, externalSignal) => {
       isError: true,
       text: 'Asistanı kullanabilmek için .env dosyasına API anahtarı eklemelisin.',
       action: null,
+      profileAction: null,
     };
   }
 
   const baseContents = toContents(messages, false);
   if (baseContents.length === 0) {
-    return { isError: true, text: 'Lütfen önce bir soru yaz.', action: null };
+    return { isError: true, text: 'Lütfen önce bir soru yaz.', action: null, profileAction: null };
   }
 
   const lastUserText = baseContents[baseContents.length - 1]?.parts?.[0]?.text || '';
   const { routines, contextText } = await buildRoutineContext();
   if (externalSignal?.aborted) {
-    return { isError: false, aborted: true, text: '', action: null };
+    return { isError: false, aborted: true, text: '', action: null, profileAction: null };
   }
 
   const fullSystemPrompt = contextText
@@ -501,23 +573,24 @@ export const askAssistant = async (messages, externalSignal) => {
   });
 
   if (aborted) {
-    return { isError: false, aborted: true, text: '', action: null };
+    return { isError: false, aborted: true, text: '', action: null, profileAction: null };
   }
 
   if (raw) {
-    const { text, action } = extractRoutineAction(raw, routines);
-    if (text) return { isError: false, text, action };
+    const { text, action, profileAction } = extractRoutineAction(raw, routines);
+    if (text) return { isError: false, text, action, profileAction };
   }
 
   const fallback = getOfflineFallback(lastUserText);
   if (fallback) {
-    return { isError: false, text: fallback, action: null };
+    return { isError: false, text: fallback, action: null, profileAction: null };
   }
 
   return {
     isError: true,
     text: 'Bağlantı kurulamadı veya servis şu an çok yoğun. Lütfen internetini kontrol edip tekrar dene.',
     action: null,
+    profileAction: null,
   };
 };
 
