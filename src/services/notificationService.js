@@ -8,7 +8,15 @@ import {
   toDateKey,
   isGroupDoneOn,
   isRoutineDoneOn,
+  normalizeRoutine,
 } from '../utils/routineUtils';
+import {
+  getCompletionLogs,
+  getGroups,
+  getNotificationsEnabled,
+  getRoutines,
+  getSosMode,
+} from './storageService';
 
 const CHANNEL_ID = 'routines';
 // iOS aynı anda en fazla 64 bekleyen bildirime izin verir; yedek bildirimler bu yüzden
@@ -259,11 +267,48 @@ const scheduleBackups = async ({ content, days, hour, minute, repeatCount, repea
  *  - Sabah/Akşam: adımı olan günlere toplu bildirim + yedekler.
  * Güncel bildirim kimlikleriyle birlikte { routines, groups } döner; çağıran kaydetmelidir.
  */
-export const syncAllNotifications = async ({ routines, groups, sosActive, logs }) => {
+export const syncAllNotifications = async (params = null) => {
   try {
     await Notifications.cancelAllScheduledNotificationsAsync();
   } catch (e) {
     console.warn('Eski bildirimler temizlenemedi:', e);
+  }
+
+  let routines;
+  let groups;
+  let sosActive;
+  let logs;
+
+  if (params && params.routines && params.groups) {
+    ({ routines, groups, sosActive, logs } = params);
+  } else {
+    const [rawRoutines, loadedGroups, loadedSos, loadedLogs] = await Promise.all([
+      getRoutines(),
+      getGroups(),
+      getSosMode(),
+      getCompletionLogs(),
+    ]);
+    routines = rawRoutines.map(normalizeRoutine);
+    groups = loadedGroups;
+    sosActive = loadedSos;
+    logs = loadedLogs;
+  }
+
+  // Uygulama geneli bildirim anahtarı kapalıysa tüm bildirimleri temizleyip çık
+  const notificationsEnabled = await getNotificationsEnabled();
+  if (!notificationsEnabled) {
+    const clearedRoutines = routines.map((r) => ({
+      ...r,
+      paused: r.location === 'standalone' && sosActive && r.category === 'active',
+      notificationIds: [],
+      backupIds: {},
+      snoozeId: null,
+    }));
+    const clearedGroups = {};
+    for (const id of GROUP_IDS) {
+      clearedGroups[id] = { ...groups[id], notificationIds: [], backupIds: {} };
+    }
+    return { routines: clearedRoutines, groups: clearedGroups };
   }
 
   // Yalnızca planlanacak bir şey varsa izin iste

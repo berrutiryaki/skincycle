@@ -1,15 +1,17 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
   TextInput,
   TouchableOpacity,
   ScrollView,
+  Switch,
   Modal,
   Image,
   Alert,
   ActivityIndicator,
   BackHandler,
+  Linking,
   KeyboardAvoidingView,
   Platform,
   StyleSheet,
@@ -19,6 +21,7 @@ import * as Notifications from 'expo-notifications';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS } from '../theme';
 import { analyzeIngredients } from '../services/ingredientAnalyzerService';
+import { syncAllNotifications } from '../services/notificationService';
 import {
   createDefaultUserAccount,
   getUserAccount,
@@ -28,7 +31,11 @@ import {
   saveSkinProfile,
   getUserProducts,
   saveUserProducts,
-  clearScanHistory,
+  saveRoutines,
+  saveGroups,
+  getNotificationsEnabled,
+  setNotificationsEnabled,
+  clearAllUserData,
 } from '../services/storageService';
 
 const SKIN_TYPES = ['Yağlı', 'Kuru', 'Karma', 'Normal'];
@@ -50,6 +57,8 @@ const CATEGORIES = [
   { id: 'Aktif / Asit', icon: 'flame-outline' },
   { id: 'Diğer', icon: 'cube-outline' },
 ];
+
+const FILTER_CATEGORIES = ['Tümü', ...CATEGORIES.map((c) => c.id)];
 
 const SECTION_TITLES = {
   account: 'Hesabım',
@@ -101,6 +110,8 @@ export default function ProfileScreen({ navigation }) {
   // Ürünlerim & Ayarlar
   const [products, setProducts] = useState([]);
   const [tab, setTab] = useState('active'); // 'active' | 'passive'
+  const [selectedCategory, setSelectedCategory] = useState('Tümü');
+  const [notifEnabled, setNotifEnabled] = useState(true);
   const [notifGranted, setNotifGranted] = useState(null);
 
   // Ürün ekleme / düzenleme modalı
@@ -135,15 +146,17 @@ export default function ProfileScreen({ navigation }) {
   };
 
   const loadAll = useCallback(async () => {
-    const [acc, p, prods] = await Promise.all([
+    const [acc, p, prods, enabled] = await Promise.all([
       getUserAccount(),
       getSkinProfile(),
       getUserProducts(),
+      getNotificationsEnabled(),
     ]);
     setAccount(acc);
     setAccountForm(acc);
     setProfile(p);
     setProducts(prods);
+    setNotifEnabled(enabled);
     try {
       const perm = await Notifications.getPermissionsAsync();
       setNotifGranted(!!perm.granted);
@@ -162,6 +175,52 @@ export default function ProfileScreen({ navigation }) {
       if (noteDebounceRef.current) clearTimeout(noteDebounceRef.current);
     };
   }, [navigation, loadAll]);
+
+  const openAddProduct = useCallback(() => {
+    setEditingProduct(null);
+    setForm({ ...emptyProductForm, status: tab });
+    setFormError('');
+    setModalVisible(true);
+  }, [tab]);
+
+  // React Navigation üst başlığını alt ekrana göre dinamik güncelle (tek üst çubuk)
+  useLayoutEffect(() => {
+    if (activeSection === null) {
+      navigation?.setOptions({
+        headerTitle: 'Profil',
+        headerLeft: undefined,
+        headerRight: undefined,
+      });
+      return;
+    }
+
+    navigation?.setOptions({
+      headerTitle: SECTION_TITLES[activeSection],
+      headerLeft: () => (
+        <TouchableOpacity
+          style={styles.headerBackBtn}
+          onPress={() => setActiveSection(null)}
+          hitSlop={8}
+        >
+          <Ionicons name="arrow-back" size={22} color={COLORS.primary} />
+          <Text style={styles.headerBackText}>Geri</Text>
+        </TouchableOpacity>
+      ),
+      headerRight:
+        activeSection === 'products'
+          ? () => (
+              <TouchableOpacity
+                style={styles.headerAddBtn}
+                onPress={openAddProduct}
+                hitSlop={8}
+              >
+                <Ionicons name="add" size={16} color="#FFFFFF" />
+                <Text style={styles.addBtnText}>Ekle</Text>
+              </TouchableOpacity>
+            )
+          : undefined,
+    });
+  }, [navigation, activeSection, openAddProduct]);
 
   // Android geri tuşu alt ekrandayken ana Profil menüsüne dönsün
   useEffect(() => {
@@ -230,13 +289,6 @@ export default function ProfileScreen({ navigation }) {
   };
 
   /* --------------------------- Ürünlerim --------------------------- */
-
-  const openAddProduct = () => {
-    setEditingProduct(null);
-    setForm({ ...emptyProductForm, status: tab });
-    setFormError('');
-    setModalVisible(true);
-  };
 
   const openEditProduct = (product) => {
     setEditingProduct(product);
@@ -480,44 +532,66 @@ export default function ProfileScreen({ navigation }) {
 
   /* ---------------------------- Ayarlar ---------------------------- */
 
-  const handleRequestNotifications = async () => {
+  const handleToggleNotifications = async (value) => {
+    setNotifEnabled(value);
+    await setNotificationsEnabled(value);
     try {
-      const req = await Notifications.requestPermissionsAsync();
-      setNotifGranted(!!req.granted);
-      if (!req.granted) {
-        Alert.alert(
-          'Bildirim İzni Kapalı',
-          'Bildirimleri açmak için cihazının uygulama ayarlarından SkinCycle bildirimlerine izin verebilirsin.'
-        );
+      const synced = await syncAllNotifications();
+      if (synced?.routines && synced?.groups) {
+        await Promise.all([saveRoutines(synced.routines), saveGroups(synced.groups)]);
       }
-    } catch {
-      Alert.alert('Hata', 'Bildirim izni kontrol edilemedi.');
+      if (value) {
+        const perm = await Notifications.getPermissionsAsync();
+        setNotifGranted(!!perm.granted);
+      }
+    } catch (e) {
+      console.warn('Bildirimler güncellenemedi:', e);
     }
   };
 
-  const handleClearScanHistory = () => {
+  const handleOpenDeviceSettings = async () => {
+    try {
+      await Linking.openSettings();
+    } catch {
+      Alert.alert('Ayarlar Açılamadı', 'Cihaz ayarlarını manuel olarak açabilirsin.');
+    }
+  };
+
+  const handleResetAllData = () => {
     Alert.alert(
-      'Tarama Geçmişini Temizle',
-      'Kayıtlı tüm son taramalar silinsin mi? (Ürünlerim listendeki kayıtlar etkilenmez.)',
+      'Hesabı ve Tüm Verileri Sıfırla',
+      'Hesap bilgilerin, cilt profilin, ürünlerin, rutinlerin, sohbet geçmişin ve son taramaların kalıcı olarak silinecek. Devam etmek istiyor musun?',
       [
         { text: 'İptal', style: 'cancel' },
         {
-          text: 'Temizle',
+          text: 'Sıfırla',
           style: 'destructive',
           onPress: async () => {
-            await clearScanHistory();
-            Alert.alert('Temizlendi', 'Tarama geçmişi başarıyla temizlendi.');
+            try {
+              await Notifications.cancelAllScheduledNotificationsAsync();
+            } catch {}
+            await clearAllUserData();
+            setTab('active');
+            setSelectedCategory('Tümü');
+            setActiveSection(null);
+            await loadAll();
+            Alert.alert('Sıfırlandı', 'Tüm verilerin temizlendi ve zamanlanmış bildirimler iptal edildi.');
           },
         },
       ]
     );
   };
 
-  /* --------------------------- Özet metinleri --------------------------- */
+  /* --------------------------- Özet & Filtreler --------------------------- */
 
   const activeProducts = products.filter((p) => p.status === 'active');
   const passiveProducts = products.filter((p) => p.status === 'passive');
-  const displayedProducts = tab === 'active' ? activeProducts : passiveProducts;
+  const tabProducts = tab === 'active' ? activeProducts : passiveProducts;
+  const displayedProducts =
+    selectedCategory === 'Tümü'
+      ? tabProducts
+      : tabProducts.filter((p) => p.category === selectedCategory);
+
   const initials = getInitials(account.name);
 
   const skinSummary = (() => {
@@ -528,45 +602,11 @@ export default function ProfileScreen({ navigation }) {
   })();
 
   const productsSummary = `${activeProducts.length} aktif, ${passiveProducts.length} pasif`;
-  const accountSummary = account.email
-    ? account.email
-    : 'Ad, e-posta ve senkronizasyon durumu';
-
-  /* --------------------------- Alt Ekran Barı --------------------------- */
-
-  const renderSubHeader = () => (
-    <View style={styles.subHeader}>
-      <TouchableOpacity
-        style={styles.backBtn}
-        onPress={() => setActiveSection(null)}
-        hitSlop={8}
-      >
-        <Ionicons name="arrow-back" size={20} color={COLORS.primary} />
-        <Text style={styles.backBtnText}>Geri</Text>
-      </TouchableOpacity>
-      <Text style={styles.subHeaderTitle}>{SECTION_TITLES[activeSection]}</Text>
-      <View style={styles.subHeaderRight}>
-        {activeSection === 'products' && (
-          <TouchableOpacity style={styles.addBtn} onPress={openAddProduct}>
-            <Ionicons name="add" size={16} color="#FFFFFF" />
-            <Text style={styles.addBtnText}>Ekle</Text>
-          </TouchableOpacity>
-        )}
-      </View>
-    </View>
-  );
 
   /* ----------------------------- Ana Menü ----------------------------- */
 
   const renderMainMenu = () => {
     const menuItems = [
-      {
-        id: 'account',
-        icon: 'person-outline',
-        title: 'Hesabım',
-        subtitle: accountSummary,
-        onPress: openAccountSection,
-      },
       {
         id: 'skin',
         icon: 'sparkles-outline',
@@ -596,7 +636,7 @@ export default function ProfileScreen({ navigation }) {
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
       >
-        {/* Üst Hesap Başlığı */}
+        {/* Üst Hesap Başlığı (Hesabım ekranına tek giriş noktası) */}
         <TouchableOpacity
           style={styles.profileHero}
           activeOpacity={0.75}
@@ -620,7 +660,7 @@ export default function ProfileScreen({ navigation }) {
           <Ionicons name="chevron-forward" size={20} color={COLORS.textSecondary} />
         </TouchableOpacity>
 
-        {/* Dikey Menü Listesi */}
+        {/* 3 Satırlı Dikey Menü Listesi */}
         <View style={styles.menuCard}>
           {menuItems.map((item, idx) => (
             <TouchableOpacity
@@ -649,276 +689,334 @@ export default function ProfileScreen({ navigation }) {
   /* --------------------------- Alt Ekranlar --------------------------- */
 
   const renderActiveSection = () => (
-    <View style={styles.container}>
-      {renderSubHeader()}
-
-      <ScrollView
-        style={{ flex: 1 }}
-        contentContainerStyle={styles.content}
-        keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}
-      >
-        {/* 1. Hesabım */}
-        {activeSection === 'account' && (
-          <>
-            <View style={styles.card}>
-              <View style={styles.sectionHeaderRow}>
-                <Text style={styles.sectionTitle}>Hesap Bilgileri</Text>
-                {accountSavedTag && <Text style={styles.savedTag}>✓ Kaydedildi</Text>}
-              </View>
-
-              <Text style={styles.subLabel}>Ad Soyad</Text>
-              <TextInput
-                style={styles.input}
-                placeholder="ör. Berru Yılmaz"
-                placeholderTextColor={COLORS.textSecondary}
-                value={accountForm.name}
-                onChangeText={(t) => setAccountForm((f) => ({ ...f, name: t }))}
-                maxLength={60}
-              />
-
-              <Text style={styles.subLabel}>E-posta</Text>
-              <TextInput
-                style={styles.input}
-                placeholder="ör. ornek@eposta.com"
-                placeholderTextColor={COLORS.textSecondary}
-                keyboardType="email-address"
-                autoCapitalize="none"
-                value={accountForm.email}
-                onChangeText={(t) => setAccountForm((f) => ({ ...f, email: t }))}
-                maxLength={100}
-              />
-
-              <TouchableOpacity style={styles.primaryFullBtn} onPress={handleSaveAccount}>
-                <Text style={styles.primaryFullBtnText}>Kaydet</Text>
-              </TouchableOpacity>
-            </View>
-
-            <View style={styles.syncInfoCard}>
-              <Ionicons
-                name="shield-checkmark-outline"
-                size={22}
-                color={COLORS.primary}
-                style={{ marginTop: 1 }}
-              />
-              <Text style={styles.syncInfoText}>
-                Verilerin şu an bu cihazda güvenle saklanıyor. Google ile Giriş desteği Play Store
-                sürümüyle eklenecek.
-              </Text>
-            </View>
-          </>
-        )}
-
-        {/* 2. Cilt Tipim */}
-        {activeSection === 'skin' && (
+    <ScrollView
+      style={styles.container}
+      contentContainerStyle={styles.content}
+      keyboardShouldPersistTaps="handled"
+      showsVerticalScrollIndicator={false}
+    >
+      {/* 1. Hesabım */}
+      {activeSection === 'account' && (
+        <>
           <View style={styles.card}>
             <View style={styles.sectionHeaderRow}>
-              <Text style={styles.sectionTitle}>Cilt Profili</Text>
-              {savedTag && <Text style={styles.savedTag}>✓ Kaydedildi</Text>}
+              <Text style={styles.sectionTitle}>Hesap Bilgileri</Text>
+              {accountSavedTag && <Text style={styles.savedTag}>✓ Kaydedildi</Text>}
             </View>
 
-            <Text style={styles.subLabel}>Cilt Tipi</Text>
-            <View style={styles.wrap}>
-              {SKIN_TYPES.map((type) => {
-                const on = profile.skinType === type;
-                return (
-                  <TouchableOpacity
-                    key={type}
-                    style={[styles.chip, on && styles.chipOn]}
-                    onPress={() => selectSkinType(type)}
-                  >
-                    <Text style={[styles.chipText, on && styles.chipTextOn]}>{type}</Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-
-            <Text style={styles.subLabel}>Hassasiyet ve Hedefler</Text>
-            <View style={styles.wrap}>
-              {CONCERNS.map((concern) => {
-                const on = profile.concerns.includes(concern);
-                return (
-                  <TouchableOpacity
-                    key={concern}
-                    style={[styles.chip, on && styles.chipOn]}
-                    onPress={() => toggleConcern(concern)}
-                  >
-                    <Text style={[styles.chipText, on && styles.chipTextOn]}>{concern}</Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-
-            <Text style={styles.subLabel}>Kişisel Not</Text>
+            <Text style={styles.subLabel}>Ad Soyad</Text>
             <TextInput
-              style={[styles.input, styles.noteInput]}
-              placeholder="ör. Göz çevrem çabuk yanıyor, kışın kuruyor..."
+              style={styles.input}
+              placeholder="ör. Berru Yılmaz"
               placeholderTextColor={COLORS.textSecondary}
-              multiline
-              maxLength={250}
-              value={profile.notes}
-              onChangeText={handleNotesChange}
-              onBlur={handleNotesBlur}
+              value={accountForm.name}
+              onChangeText={(t) => setAccountForm((f) => ({ ...f, name: t }))}
+              maxLength={60}
             />
-          </View>
-        )}
 
-        {/* 3. Ürünlerim */}
-        {activeSection === 'products' && (
-          <View style={styles.card}>
-            <View style={styles.tabRow}>
-              <TouchableOpacity
-                style={[styles.tabBtn, tab === 'active' && styles.tabBtnOn]}
-                onPress={() => setTab('active')}
-              >
-                <Text style={[styles.tabText, tab === 'active' && styles.tabTextOn]}>
-                  Aktif ({activeProducts.length})
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.tabBtn, tab === 'passive' && styles.tabBtnOn]}
-                onPress={() => setTab('passive')}
-              >
-                <Text style={[styles.tabText, tab === 'passive' && styles.tabTextOn]}>
-                  Pasif ({passiveProducts.length})
-                </Text>
-              </TouchableOpacity>
-            </View>
+            <Text style={styles.subLabel}>E-posta</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="ör. ornek@eposta.com"
+              placeholderTextColor={COLORS.textSecondary}
+              keyboardType="email-address"
+              autoCapitalize="none"
+              value={accountForm.email}
+              onChangeText={(t) => setAccountForm((f) => ({ ...f, email: t }))}
+              maxLength={100}
+            />
 
-            {displayedProducts.length === 0 ? (
-              <Text style={styles.emptyText}>
-                {tab === 'active'
-                  ? 'Henüz aktif ürün eklemedin. Üstteki "+ Ekle" ile veya İçerik Tara sonuçlarından ekleyebilirsin.'
-                  : 'Pasif olarak işaretlediğin bir ürün yok.'}
-              </Text>
-            ) : (
-              displayedProducts.map((item) => {
-                const ingCount = item.ingredients?.length || 0;
-                const hasSavedScan = ingCount > 0 || !!item.scanSummary;
-                return (
-                  <View key={item.id} style={styles.productCard}>
-                    <View style={styles.productTop}>
-                      {item.imageUri ? (
-                        <Image source={{ uri: item.imageUri }} style={styles.productThumb} />
-                      ) : (
-                        <View style={styles.iconBadge}>
-                          <Ionicons
-                            name={categoryIcon(item.category)}
-                            size={24}
-                            color={COLORS.primary}
-                          />
-                        </View>
-                      )}
-
-                      <View style={{ flex: 1, marginLeft: 12 }}>
-                        <Text style={styles.productName}>{item.name}</Text>
-                        <Text style={styles.productCategory}>{item.category}</Text>
-                        {!!item.note && <Text style={styles.productNote}>📝 {item.note}</Text>}
-
-                        {hasSavedScan ? (
-                          <TouchableOpacity
-                            style={styles.scanTag}
-                            onPress={() => setDetailProduct(item)}
-                          >
-                            <Ionicons
-                              name="document-text-outline"
-                              size={14}
-                              color={COLORS.primary}
-                            />
-                            <Text style={styles.scanTagText}>
-                              {ingCount > 0
-                                ? `İçeriği Gör (${ingCount} madde)`
-                                : 'Analiz Özetini Gör'}
-                            </Text>
-                          </TouchableOpacity>
-                        ) : (
-                          <TouchableOpacity
-                            style={styles.addIngTag}
-                            onPress={() => openIngredientModal(item)}
-                          >
-                            <Ionicons
-                              name="add-circle-outline"
-                              size={14}
-                              color={COLORS.primary}
-                            />
-                            <Text style={styles.addIngTagText}>+ İçerik Ekle</Text>
-                          </TouchableOpacity>
-                        )}
-                      </View>
-                    </View>
-
-                    <View style={styles.productActions}>
-                      <TouchableOpacity
-                        style={styles.statusSwitchBtn}
-                        onPress={() => toggleProductStatus(item)}
-                      >
-                        <Ionicons
-                          name="swap-horizontal-outline"
-                          size={15}
-                          color={COLORS.primary}
-                        />
-                        <Text style={styles.statusSwitchText}>
-                          {item.status === 'active' ? 'Pasife Al' : 'Aktife Al'}
-                        </Text>
-                      </TouchableOpacity>
-
-                      <View style={styles.iconActions}>
-                        <TouchableOpacity
-                          onPress={() => openEditProduct(item)}
-                          hitSlop={8}
-                          style={{ marginRight: 14 }}
-                          accessibilityLabel="Ürünü düzenle"
-                        >
-                          <Ionicons name="create-outline" size={20} color={COLORS.primary} />
-                        </TouchableOpacity>
-                        <TouchableOpacity
-                          onPress={() => confirmDeleteProduct(item)}
-                          hitSlop={8}
-                          accessibilityLabel="Ürünü sil"
-                        >
-                          <Ionicons name="trash-outline" size={20} color={COLORS.danger} />
-                        </TouchableOpacity>
-                      </View>
-                    </View>
-                  </View>
-                );
-              })
-            )}
-          </View>
-        )}
-
-        {/* 4. Ayarlar */}
-        {activeSection === 'settings' && (
-          <View style={styles.card}>
-            <View style={styles.settingRow}>
-              <View style={styles.settingLeft}>
-                <Ionicons name="notifications-outline" size={20} color={COLORS.text} />
-                <Text style={styles.settingLabel}>Bildirim İzni</Text>
-              </View>
-              {notifGranted ? (
-                <View style={[styles.permPill, { backgroundColor: COLORS.primaryLight }]}>
-                  <Text style={[styles.permPillText, { color: COLORS.primary }]}>Açık</Text>
-                </View>
-              ) : (
-                <TouchableOpacity
-                  style={[styles.permPill, { backgroundColor: COLORS.warningLight }]}
-                  onPress={handleRequestNotifications}
-                >
-                  <Text style={[styles.permPillText, { color: COLORS.warning }]}>
-                    Kapalı • İzin İste
-                  </Text>
-                </TouchableOpacity>
-              )}
-            </View>
-
-            <TouchableOpacity style={styles.dangerBtn} onPress={handleClearScanHistory}>
-              <Ionicons name="trash-outline" size={18} color={COLORS.danger} />
-              <Text style={styles.dangerBtnText}>Tarama Geçmişini Temizle</Text>
+            <TouchableOpacity style={styles.primaryFullBtn} onPress={handleSaveAccount}>
+              <Text style={styles.primaryFullBtnText}>Kaydet</Text>
             </TouchableOpacity>
           </View>
-        )}
-      </ScrollView>
-    </View>
+
+          <View style={styles.syncInfoCard}>
+            <Ionicons
+              name="shield-checkmark-outline"
+              size={22}
+              color={COLORS.primary}
+              style={{ marginTop: 1 }}
+            />
+            <Text style={styles.syncInfoText}>
+              Verilerin şu an bu cihazda güvenle saklanıyor. Google ile Giriş desteği Play Store
+              sürümüyle eklenecek.
+            </Text>
+          </View>
+        </>
+      )}
+
+      {/* 2. Cilt Tipim */}
+      {activeSection === 'skin' && (
+        <View style={styles.card}>
+          <View style={styles.sectionHeaderRow}>
+            <Text style={styles.sectionTitle}>Cilt Profili</Text>
+            {savedTag && <Text style={styles.savedTag}>✓ Kaydedildi</Text>}
+          </View>
+
+          <Text style={styles.subLabel}>Cilt Tipi</Text>
+          <View style={styles.wrap}>
+            {SKIN_TYPES.map((type) => {
+              const on = profile.skinType === type;
+              return (
+                <TouchableOpacity
+                  key={type}
+                  style={[styles.chip, on && styles.chipOn]}
+                  onPress={() => selectSkinType(type)}
+                >
+                  <Text style={[styles.chipText, on && styles.chipTextOn]}>{type}</Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+
+          <Text style={styles.subLabel}>Hassasiyet ve Hedefler</Text>
+          <View style={styles.wrap}>
+            {CONCERNS.map((concern) => {
+              const on = profile.concerns.includes(concern);
+              return (
+                <TouchableOpacity
+                  key={concern}
+                  style={[styles.chip, on && styles.chipOn]}
+                  onPress={() => toggleConcern(concern)}
+                >
+                  <Text style={[styles.chipText, on && styles.chipTextOn]}>{concern}</Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+
+          <Text style={styles.subLabel}>Kişisel Not</Text>
+          <TextInput
+            style={[styles.input, styles.noteInput]}
+            placeholder="ör. Göz çevrem çabuk yanıyor, kışın kuruyor..."
+            placeholderTextColor={COLORS.textSecondary}
+            multiline
+            maxLength={250}
+            value={profile.notes}
+            onChangeText={handleNotesChange}
+            onBlur={handleNotesBlur}
+          />
+        </View>
+      )}
+
+      {/* 3. Ürünlerim */}
+      {activeSection === 'products' && (
+        <View style={styles.card}>
+          <View style={styles.tabRow}>
+            <TouchableOpacity
+              style={[styles.tabBtn, tab === 'active' && styles.tabBtnOn]}
+              onPress={() => setTab('active')}
+            >
+              <Text style={[styles.tabText, tab === 'active' && styles.tabTextOn]}>
+                Aktif ({activeProducts.length})
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.tabBtn, tab === 'passive' && styles.tabBtnOn]}
+              onPress={() => setTab('passive')}
+            >
+              <Text style={[styles.tabText, tab === 'passive' && styles.tabTextOn]}>
+                Pasif ({passiveProducts.length})
+              </Text>
+            </TouchableOpacity>
+          </View>
+
+          {/* Yatay kategori filtre şeridi */}
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.catFilterRow}
+            style={styles.catFilterScroll}
+          >
+            {FILTER_CATEGORIES.map((cat) => {
+              const on = selectedCategory === cat;
+              return (
+                <TouchableOpacity
+                  key={cat}
+                  style={[styles.catFilterChip, on && styles.catFilterChipOn]}
+                  onPress={() => setSelectedCategory(cat)}
+                >
+                  <Text style={[styles.catFilterText, on && styles.catFilterTextOn]}>{cat}</Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+
+          {displayedProducts.length === 0 ? (
+            <Text style={styles.emptyText}>
+              {selectedCategory !== 'Tümü'
+                ? 'Bu kategoride ürün bulunmuyor.'
+                : tab === 'active'
+                ? 'Henüz aktif ürün eklemedin. Sağ üstteki "+ Ekle" ile veya İçerik Tara sonuçlarından ekleyebilirsin.'
+                : 'Pasif olarak işaretlediğin bir ürün yok.'}
+            </Text>
+          ) : (
+            displayedProducts.map((item) => {
+              const ingCount = item.ingredients?.length || 0;
+              const hasSavedScan = ingCount > 0 || !!item.scanSummary;
+              return (
+                <View key={item.id} style={styles.productCard}>
+                  <View style={styles.productTop}>
+                    {item.imageUri ? (
+                      <Image source={{ uri: item.imageUri }} style={styles.productThumb} />
+                    ) : (
+                      <View style={styles.iconBadge}>
+                        <Ionicons
+                          name={categoryIcon(item.category)}
+                          size={24}
+                          color={COLORS.primary}
+                        />
+                      </View>
+                    )}
+
+                    <View style={{ flex: 1, marginLeft: 12 }}>
+                      <Text style={styles.productName}>{item.name}</Text>
+                      <Text style={styles.productCategory}>{item.category}</Text>
+                      {!!item.note && <Text style={styles.productNote}>📝 {item.note}</Text>}
+
+                      {hasSavedScan ? (
+                        <TouchableOpacity
+                          style={styles.scanTag}
+                          onPress={() => setDetailProduct(item)}
+                        >
+                          <Ionicons
+                            name="document-text-outline"
+                            size={14}
+                            color={COLORS.primary}
+                          />
+                          <Text style={styles.scanTagText}>
+                            {ingCount > 0
+                              ? `İçeriği Gör (${ingCount} madde)`
+                              : 'Analiz Özetini Gör'}
+                          </Text>
+                        </TouchableOpacity>
+                      ) : (
+                        <TouchableOpacity
+                          style={styles.addIngTag}
+                          onPress={() => openIngredientModal(item)}
+                        >
+                          <Ionicons
+                            name="add-circle-outline"
+                            size={14}
+                            color={COLORS.primary}
+                          />
+                          <Text style={styles.addIngTagText}>+ İçerik Ekle</Text>
+                        </TouchableOpacity>
+                      )}
+                    </View>
+                  </View>
+
+                  <View style={styles.productActions}>
+                    <TouchableOpacity
+                      style={styles.statusSwitchBtn}
+                      onPress={() => toggleProductStatus(item)}
+                    >
+                      <Ionicons
+                        name="swap-horizontal-outline"
+                        size={15}
+                        color={COLORS.primary}
+                      />
+                      <Text style={styles.statusSwitchText}>
+                        {item.status === 'active' ? 'Pasife Al' : 'Aktife Al'}
+                      </Text>
+                    </TouchableOpacity>
+
+                    <View style={styles.iconActions}>
+                      <TouchableOpacity
+                        onPress={() => openEditProduct(item)}
+                        hitSlop={8}
+                        style={{ marginRight: 14 }}
+                        accessibilityLabel="Ürünü düzenle"
+                      >
+                        <Ionicons name="create-outline" size={20} color={COLORS.primary} />
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        onPress={() => confirmDeleteProduct(item)}
+                        hitSlop={8}
+                        accessibilityLabel="Ürünü sil"
+                      >
+                        <Ionicons name="trash-outline" size={20} color={COLORS.danger} />
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                </View>
+              );
+            })
+          )}
+        </View>
+      )}
+
+      {/* 4. Ayarlar */}
+      {activeSection === 'settings' && (
+        <>
+          <View style={styles.card}>
+            <View style={styles.settingSwitchRow}>
+              <View style={{ flex: 1, paddingRight: 12 }}>
+                <View style={styles.settingLeft}>
+                  <Ionicons name="notifications-outline" size={20} color={COLORS.text} />
+                  <Text style={styles.settingLabel}>Tüm Bildirimler</Text>
+                </View>
+                <Text style={styles.settingSub}>
+                  {notifEnabled
+                    ? 'Sabah, akşam ve bağımsız rutin hatırlatıcıları aktif.'
+                    : 'Tüm rutin bildirimleri geçici olarak kapatıldı.'}
+                </Text>
+              </View>
+              <Switch
+                value={notifEnabled}
+                onValueChange={handleToggleNotifications}
+                trackColor={{ false: COLORS.border, true: COLORS.primary }}
+                thumbColor="#FFFFFF"
+              />
+            </View>
+
+            <TouchableOpacity
+              style={styles.deviceSettingRow}
+              activeOpacity={0.7}
+              onPress={handleOpenDeviceSettings}
+            >
+              <View style={styles.settingLeft}>
+                <Ionicons name="settings-outline" size={20} color={COLORS.text} />
+                <Text style={styles.settingLabel}>Cihaz Bildirim Ayarları</Text>
+              </View>
+              <View style={styles.settingRight}>
+                <View
+                  style={[
+                    styles.permPill,
+                    {
+                      backgroundColor: notifGranted ? COLORS.primaryLight : COLORS.warningLight,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.permPillText,
+                      { color: notifGranted ? COLORS.primary : COLORS.warning },
+                    ]}
+                  >
+                    {notifGranted ? 'Açık' : 'Kapalı'}
+                  </Text>
+                </View>
+                <Ionicons
+                  name="chevron-forward"
+                  size={18}
+                  color={COLORS.textSecondary}
+                  style={{ marginLeft: 6 }}
+                />
+              </View>
+            </TouchableOpacity>
+          </View>
+
+          <View style={styles.card}>
+            <TouchableOpacity style={styles.dangerBtn} onPress={handleResetAllData}>
+              <Ionicons name="trash-outline" size={18} color={COLORS.danger} />
+              <Text style={styles.dangerBtnText}>Hesabı ve Tüm Verileri Sıfırla</Text>
+            </TouchableOpacity>
+          </View>
+        </>
+      )}
+    </ScrollView>
   );
 
   return (
@@ -1220,6 +1318,25 @@ const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: COLORS.background },
   content: { padding: 16, paddingBottom: 40 },
 
+  /* Dinamik React Navigation Üst Bar Butonları */
+  headerBackBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingLeft: 12,
+    paddingRight: 8,
+    paddingVertical: 4,
+  },
+  headerBackText: { marginLeft: 4, fontSize: 15, fontWeight: '700', color: COLORS.primary },
+  headerAddBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: COLORS.primary,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 10,
+    marginRight: 14,
+  },
+
   /* Ana Profil Menüsü */
   profileHero: {
     flexDirection: 'row',
@@ -1271,32 +1388,6 @@ const styles = StyleSheet.create({
   },
   menuTitle: { fontSize: 15, fontWeight: '700', color: COLORS.text },
   menuSubtitle: { fontSize: 12, color: COLORS.textSecondary, marginTop: 2 },
-
-  /* Alt Ekran Üst Çubuğu */
-  subHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: COLORS.surface,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.border,
-  },
-  backBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 4,
-    paddingRight: 10,
-  },
-  backBtnText: { marginLeft: 4, fontSize: 15, fontWeight: '700', color: COLORS.primary },
-  subHeaderTitle: {
-    flex: 1,
-    fontSize: 17,
-    fontWeight: '700',
-    color: COLORS.text,
-    marginLeft: 6,
-  },
-  subHeaderRight: { alignItems: 'flex-end' },
 
   /* Ortak Kart / Form */
   card: {
@@ -1366,21 +1457,13 @@ const styles = StyleSheet.create({
   },
 
   /* Ürünlerim */
-  addBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: COLORS.primary,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 12,
-  },
   addBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700', marginLeft: 3 },
   tabRow: {
     flexDirection: 'row',
     backgroundColor: COLORS.background,
     borderRadius: 12,
     padding: 4,
-    marginBottom: 12,
+    marginBottom: 10,
   },
   tabBtn: {
     flex: 1,
@@ -1391,6 +1474,20 @@ const styles = StyleSheet.create({
   tabBtnOn: { backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border },
   tabText: { fontSize: 13, fontWeight: '600', color: COLORS.textSecondary },
   tabTextOn: { color: COLORS.primary, fontWeight: '700' },
+  catFilterScroll: { marginBottom: 12 },
+  catFilterRow: { paddingRight: 4 },
+  catFilterChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.background,
+    marginRight: 8,
+  },
+  catFilterChipOn: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
+  catFilterText: { fontSize: 12, fontWeight: '600', color: COLORS.textSecondary },
+  catFilterTextOn: { color: '#FFFFFF', fontWeight: '700' },
   emptyText: {
     fontSize: 13,
     color: COLORS.textSecondary,
@@ -1473,20 +1570,27 @@ const styles = StyleSheet.create({
   iconActions: { flexDirection: 'row', alignItems: 'center' },
 
   /* Ayarlar */
-  settingRow: {
+  settingSwitchRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingBottom: 12,
+    paddingBottom: 14,
     borderBottomWidth: 1,
     borderBottomColor: COLORS.border,
   },
+  deviceSettingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingTop: 14,
+  },
   settingLeft: { flexDirection: 'row', alignItems: 'center' },
+  settingRight: { flexDirection: 'row', alignItems: 'center' },
   settingLabel: { marginLeft: 8, fontSize: 14, fontWeight: '600', color: COLORS.text },
-  permPill: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 10 },
+  settingSub: { marginTop: 4, fontSize: 12, color: COLORS.textSecondary, lineHeight: 17 },
+  permPill: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 10 },
   permPillText: { fontSize: 12, fontWeight: '700' },
   dangerBtn: {
-    marginTop: 12,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',

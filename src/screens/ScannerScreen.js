@@ -29,6 +29,7 @@ import {
   addScanHistory,
   updateScanHistoryTitle,
   deleteScanHistoryItem,
+  clearScanHistory,
   getUserProducts,
   saveUserProducts,
 } from '../services/storageService';
@@ -413,6 +414,25 @@ export default function ScannerScreen({ navigation }) {
     }
   };
 
+  const handleClearHistory = () => {
+    Alert.alert(
+      'Tarama Geçmişini Temizle',
+      'Kayıtlı tüm son taramalar silinsin mi?',
+      [
+        { text: 'İptal', style: 'cancel' },
+        {
+          text: 'Temizle',
+          style: 'destructive',
+          onPress: async () => {
+            await clearScanHistory();
+            setHistory([]);
+            setActiveScan(null);
+          },
+        },
+      ]
+    );
+  };
+
   const openAddProductModal = async () => {
     if (!result || addedToProducts) return;
     await saveProductTitle(titleInput);
@@ -695,7 +715,12 @@ export default function ScannerScreen({ navigation }) {
       ) : (
         history.length > 0 && (
           <View style={{ marginTop: 20 }}>
-            <Text style={styles.historyHeader}>Son Taramalar ({history.length})</Text>
+            <View style={styles.historyHeaderRow}>
+              <Text style={styles.historyHeader}>Son Taramalar ({history.length})</Text>
+              <TouchableOpacity onPress={handleClearHistory} hitSlop={8}>
+                <Text style={styles.historyClearText}>Temizle</Text>
+              </TouchableOpacity>
+            </View>
             {history.map((entry) => {
               const st =
                 STATUS_STYLE[entry.result?.overallStatus] ?? STATUS_STYLE['Dikkatli Kullanılmalı'];
@@ -1050,7 +1075,14 @@ const styles = StyleSheet.create({
   badgeText: { fontSize: 11, fontWeight: '700' },
   itemWarning: { marginTop: 6, fontSize: 12, color: COLORS.danger, lineHeight: 17 },
   itemBenefit: { marginTop: 6, fontSize: 12, color: COLORS.primary, fontWeight: '500', lineHeight: 17 },
-  historyHeader: { fontSize: 16, fontWeight: '700', color: COLORS.text, marginBottom: 10 },
+  historyHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 10,
+  },
+  historyHeader: { fontSize: 16, fontWeight: '700', color: COLORS.text },
+  historyClearText: { fontSize: 13, fontWeight: '700', color: COLORS.danger },
   historyRow: {
     flexDirection: 'row',
     alignItems: 'center',

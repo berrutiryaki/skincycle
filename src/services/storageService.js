@@ -588,3 +588,51 @@ export const saveUserAccount = async (account) => {
   }
   return clean;
 };
+
+
+/* ------------------------ Bildirim anahtarı & sıfırlama ------------------------ */
+
+const NOTIFICATIONS_ENABLED_KEY = '@skincycle_notifications_enabled_v1';
+
+const ALL_SKINCYCLE_KEYS = [
+  ROUTINES_KEY,
+  SOS_MODE_KEY,
+  GROUPS_KEY,
+  LOGS_KEY,
+  SCAN_HISTORY_KEY,
+  '@skincycle_scan_cache_v1',
+  SKIN_PROFILE_KEY,
+  USER_PRODUCTS_KEY,
+  USER_ACCOUNT_KEY,
+  NOTIFICATIONS_ENABLED_KEY,
+  '@skincycle_chat_sessions',
+  '@skincycle_chat_history',
+];
+
+export const getNotificationsEnabled = async () => {
+  try {
+    const value = await AsyncStorage.getItem(NOTIFICATIONS_ENABLED_KEY);
+    return value === null ? true : value === 'true';
+  } catch (e) {
+    return true;
+  }
+};
+
+export const setNotificationsEnabled = async (enabled) => {
+  try {
+    await AsyncStorage.setItem(NOTIFICATIONS_ENABLED_KEY, enabled ? 'true' : 'false');
+  } catch (e) {
+    console.error('Bildirim ayarı kaydedilemedi:', e);
+  }
+};
+
+export const clearAllUserData = async () => {
+  try {
+    await AsyncStorage.multiRemove(ALL_SKINCYCLE_KEYS);
+  } catch (e) {
+    console.error('Veriler sıfırlanamadı:', e);
+    await Promise.all(
+      ALL_SKINCYCLE_KEYS.map((k) => AsyncStorage.removeItem(k).catch(() => {}))
+    );
+  }
+};
