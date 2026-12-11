@@ -1,7 +1,8 @@
 import React from 'react';
 import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { COLORS } from '../theme';
+import { FONT, softCardShadow } from '../theme';
+import { useThemedStyles } from '../context/ThemeContext';
 import {
   DAY_LABELS,
   GROUP_META,
@@ -21,6 +22,7 @@ export default function RoutineCard({
   onSnooze,
   onTogglePause,
 }) {
+  const { styles, colors: COLORS } = useThemedStyles(createStyles);
   const active = getActiveById(routine.activeId);
   const linkedMeta = routine.location !== 'standalone' ? GROUP_META[routine.location] : null;
   const userPaused = isItemPaused(routine);
@@ -39,49 +41,47 @@ export default function RoutineCard({
           <TouchableOpacity
             onPress={() => onTogglePause(routine)}
             hitSlop={10}
-            style={{ marginRight: 14 }}
+            style={{ marginRight: 12 }}
             accessibilityLabel={userPaused ? 'Devam ettir' : 'Duraklat'}
           >
             <Ionicons
               name={userPaused ? 'play-circle-outline' : 'pause-circle-outline'}
-              size={22}
+              size={21}
               color={userPaused ? COLORS.primary : COLORS.warning}
             />
           </TouchableOpacity>
         )}
-        <TouchableOpacity onPress={() => onEdit(routine)} hitSlop={10} style={{ marginRight: 14 }}>
-          <Ionicons name="create-outline" size={22} color={COLORS.primary} />
+        <TouchableOpacity onPress={() => onEdit(routine)} hitSlop={10} style={{ marginRight: 12 }}>
+          <Ionicons name="create-outline" size={20} color={COLORS.textSecondary} />
         </TouchableOpacity>
         <TouchableOpacity onPress={() => onDelete(routine)} hitSlop={10}>
-          <Ionicons name="trash-outline" size={22} color={COLORS.danger} />
+          <Ionicons name="trash-outline" size={20} color={COLORS.danger} />
         </TouchableOpacity>
       </View>
 
       <View style={styles.daysRow}>
-        {DAY_LABELS.map((label, i) => (
-          <View
-            key={label}
-            style={[styles.dayBadge, routine.days.includes(i) && styles.dayBadgeOn]}
-          >
-            <Text
-              style={[styles.dayText, routine.days.includes(i) && styles.dayTextOn]}
-            >
-              {label}
-            </Text>
-          </View>
-        ))}
+        {DAY_LABELS.map((label, i) => {
+          const activeDay = routine.days.includes(i);
+          return (
+            <View key={label} style={[styles.dayBadge, activeDay && styles.dayBadgeOn]}>
+              <Text style={[styles.dayText, activeDay && styles.dayTextOn]} numberOfLines={1}>
+                {label}
+              </Text>
+            </View>
+          );
+        })}
       </View>
 
       {linkedMeta ? (
-        <View style={styles.linkedBadge}>
-          <Ionicons name={linkedMeta.icon} size={14} color={COLORS.primary} />
-          <Text style={styles.linkedText}>
+        <View style={styles.linkedRow}>
+          <Ionicons name={linkedMeta.icon} size={13} color={COLORS.accent} />
+          <Text style={styles.linkedText} numberOfLines={1}>
             {linkedMeta.short} rutininde • bildirim rutin saatinde gelir
           </Text>
         </View>
       ) : (
         <View style={styles.timeRow}>
-          <Ionicons name="time-outline" size={16} color={COLORS.textSecondary} />
+          <Ionicons name="time-outline" size={14} color={COLORS.textSecondary} />
           <Text style={styles.time}>{formatTime(routine.hour, routine.minute)}</Text>
           {routine.repeatCount > 0 && (
             <Text style={styles.repeat}>
@@ -97,18 +97,10 @@ export default function RoutineCard({
       )}
 
       {userPaused && !!pauseLabel && (
-        <View style={styles.userPausedRow}>
-          <View style={styles.pausedBadgeInline}>
-            <Text style={styles.pausedText}>⏸ {pauseLabel}</Text>
-          </View>
-          {onTogglePause && (
-            <TouchableOpacity
-              style={styles.resumeChip}
-              onPress={() => onTogglePause(routine)}
-            >
-              <Text style={styles.resumeChipText}>▶ Devam Ettir</Text>
-            </TouchableOpacity>
-          )}
+        <View style={styles.pausedBadgeInline}>
+          <Text style={styles.pausedText} numberOfLines={1}>
+            ⏸ {pauseLabel}
+          </Text>
         </View>
       )}
 
@@ -147,90 +139,78 @@ export default function RoutineCard({
   );
 }
 
-const styles = StyleSheet.create({
-  card: {
-    backgroundColor: COLORS.surface,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    padding: 16,
-    marginBottom: 12,
-  },
-  cardPaused: { opacity: 0.65 },
-  header: { flexDirection: 'row', alignItems: 'flex-start' },
-  name: { fontSize: 16, fontWeight: '700', color: COLORS.text },
-  active: { fontSize: 13, color: COLORS.primary, marginTop: 2 },
-  daysRow: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 12 },
-  dayBadge: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 10,
-    backgroundColor: COLORS.background,
-    marginRight: 6,
-    marginBottom: 4,
-  },
-  dayBadgeOn: { backgroundColor: COLORS.primary },
-  dayText: { fontSize: 12, color: COLORS.textSecondary },
-  dayTextOn: { color: '#FFFFFF', fontWeight: '600' },
-  timeRow: { flexDirection: 'row', alignItems: 'center', marginTop: 8, flexWrap: 'wrap' },
-  time: { marginLeft: 6, fontSize: 14, fontWeight: '600', color: COLORS.text },
-  repeat: { marginLeft: 8, fontSize: 12, color: COLORS.textSecondary },
-  linkedBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    alignSelf: 'flex-start',
-    marginTop: 8,
-    backgroundColor: COLORS.primaryLight,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 10,
-  },
-  linkedText: { marginLeft: 6, fontSize: 12, color: COLORS.primary, fontWeight: '600' },
-  pausedBadge: {
-    marginLeft: 10,
-    backgroundColor: COLORS.warningLight,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 8,
-  },
-  userPausedRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    flexWrap: 'wrap',
-    marginTop: 10,
-  },
-  pausedBadgeInline: {
-    backgroundColor: COLORS.warningLight,
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: 8,
-    marginRight: 8,
-    marginBottom: 4,
-  },
-  pausedText: { fontSize: 11, color: COLORS.warning, fontWeight: '700' },
-  resumeChip: {
-    backgroundColor: COLORS.primaryLight,
-    borderWidth: 1,
-    borderColor: COLORS.primary,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 8,
-    marginBottom: 4,
-  },
-  resumeChipText: { fontSize: 11, fontWeight: '700', color: COLORS.primary },
-  note: { marginTop: 8, fontSize: 13, color: COLORS.textSecondary, lineHeight: 18 },
-  notToday: { marginTop: 10, fontSize: 12, color: COLORS.textSecondary },
-  actions: { flexDirection: 'row', marginTop: 12 },
-  btn: { flex: 1, paddingVertical: 10, borderRadius: 12, alignItems: 'center' },
-  btnDone: {
-    backgroundColor: COLORS.primaryLight,
-    borderWidth: 1,
-    borderColor: COLORS.primary,
-  },
-  btnDoneText: { color: COLORS.primary, fontWeight: '700' },
-  btnPrimary: { backgroundColor: COLORS.primary, marginRight: 8 },
-  btnPrimaryText: { color: '#FFFFFF', fontWeight: '700' },
-  btnGhost: { backgroundColor: COLORS.primaryLight, marginLeft: 8 },
-  btnGhostText: { color: COLORS.primary, fontWeight: '700' },
-});
+const createStyles = (COLORS) =>
+  StyleSheet.create({
+    card: {
+      backgroundColor: COLORS.surface,
+      borderRadius: 22,
+      padding: 15,
+      marginBottom: 12,
+      gap: 8,
+      ...softCardShadow(COLORS),
+    },
+    cardPaused: { opacity: 0.7 },
+    header: { flexDirection: 'row', alignItems: 'flex-start' },
+    name: { fontSize: 15, fontFamily: FONT.bold, color: COLORS.text },
+    active: { fontFamily: FONT.medium, fontSize: 12, color: COLORS.accent, marginTop: 1 },
+    daysRow: { flexDirection: 'row', gap: 4 },
+    dayBadge: {
+      flex: 1,
+      height: 26,
+      paddingHorizontal: 0,
+      borderRadius: 999,
+      backgroundColor: COLORS.surfaceSoft,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    dayBadgeOn: { backgroundColor: COLORS.primary },
+    dayText: { fontFamily: FONT.medium, fontSize: 11, color: COLORS.textSecondary },
+    dayTextOn: { color: COLORS.primaryText, fontFamily: FONT.semibold },
+    timeRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap' },
+    time: { marginLeft: 5, fontSize: 13, fontFamily: FONT.semibold, color: COLORS.text },
+    repeat: { fontFamily: FONT.regular, marginLeft: 8, fontSize: 12, color: COLORS.textSecondary },
+    linkedRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+    },
+    linkedText: {
+      flex: 1,
+      fontSize: 12,
+      color: COLORS.textSecondary,
+      fontFamily: FONT.medium,
+    },
+    pausedBadge: {
+      marginLeft: 8,
+      backgroundColor: COLORS.warningSoft,
+      paddingHorizontal: 8,
+      paddingVertical: 2,
+      borderRadius: 999,
+    },
+    pausedBadgeInline: {
+      alignSelf: 'flex-start',
+      backgroundColor: COLORS.warningSoft,
+      paddingHorizontal: 9,
+      paddingVertical: 3,
+      borderRadius: 999,
+    },
+    pausedText: { fontSize: 11, color: COLORS.warning, fontFamily: FONT.semibold },
+    note: { fontFamily: FONT.regular, fontSize: 12.5, color: COLORS.textSecondary, lineHeight: 17 },
+    notToday: { fontFamily: FONT.regular, fontSize: 12, color: COLORS.textSecondary },
+    actions: { flexDirection: 'row', gap: 8, marginTop: 2 },
+    btn: { flex: 1, paddingVertical: 9, borderRadius: 999, alignItems: 'center' },
+    btnDone: {
+      backgroundColor: COLORS.successSoft,
+      borderWidth: COLORS.isDark ? 1 : 0,
+      borderColor: COLORS.border,
+    },
+    btnDoneText: { color: COLORS.success, fontSize: 13, fontFamily: FONT.semibold },
+    btnPrimary: { backgroundColor: COLORS.primary },
+    btnPrimaryText: { color: COLORS.primaryText, fontSize: 13, fontFamily: FONT.semibold },
+    btnGhost: {
+      backgroundColor: COLORS.surfaceSoft,
+      borderWidth: COLORS.isDark ? 1 : 0,
+      borderColor: COLORS.border,
+    },
+    btnGhostText: { color: COLORS.text, fontSize: 13, fontFamily: FONT.semibold },
+  });

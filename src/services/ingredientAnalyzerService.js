@@ -101,16 +101,18 @@ const computeStatus = (items) => {
 };
 
 const buildMarketingTrap = (items) => {
-    if (items.length < 6) {
-        return 'Liste kısa olduğu için baştaki (baz/etkin) ve sondaki (eser miktar) içerikleri karşılaştırmak anlamlı değil. Etiketlerde içerikler çoktan aza sıralanır; ilk maddeler formülün asıl gövdesidir.';
+    if (items.length < 4) {
+        return 'İçerik listesi oldukça sade; baz ve ana aktifler doğrudan formülün temelini oluşturuyor.';
     }
-    const top = items.slice(0, 5).map((i) => i.name).join(', ');
-    const tail = items.slice(-3).map((i) => i.name).join(', ');
-    const tailKnown = items.slice(-3).filter((i) => i.role !== 'Sözlükte bulunamadı');
-    const tailNote = tailKnown.length
-        ? ` Sondaki "${tailKnown.map((i) => i.name).join(', ')}" gibi içerikler eser miktardadır; ambalajda öne çıkarılsa bile etkisi sınırlı olabilir.`
-        : ' Sondaki içerikler eser miktardadır; ambalajdaki iddialar bu maddelere dayanıyorsa etkisi sınırlı olabilir.';
-    return `Etiketlerde içerikler çoktan aza sıralanır. Gerçek baz ve etkin aktifler: ${top}. Eser miktar / pazarlama içerikleri: ${tail}.${tailNote}`;
+    const top = items.slice(0, 4).map((i) => i.name).join(', ');
+    const irritants = items
+        .filter((i) => i.safety >= 5)
+        .map((i) => i.name)
+        .slice(0, 3);
+    const baseNote = irritants.length
+        ? ` Formül bazında ${irritants.join(', ')} gibi hassasiyet yaratabilecek bileşenler bulunduğu için nemlendirici desteğiyle birlikte değerlendirilmesi önerilir.`
+        : ' Baz ve çözücü yapısı dengeli görünüyor; düşük oranda etkili aktiflerin listenin ortasında veya sonunda yer alması kozmetik kimyası açısından normaldir.';
+    return `Formülün taşıyıcı gövdesi ${top} üzerine kurulu.${baseNote}`;
 };
 
 /* ------------------------- Cihaz İçi Önbellek ------------------------- */
@@ -259,14 +261,21 @@ const normalizeItem = (i, fallbackName = '?') => ({
     warning: i?.warning ? String(i.warning) : null,
 });
 
+const FORMULATION_LOGIC_RULE = `"marketingTrap" alanı kuralları (Formülasyon Mantığı):
+- Ürünün formülasyon mantığını 2 kısa, net Türkçe cümlede değerlendir.
+- Su, gliserin veya çözücülerin ilk 5 sırada olmasını ASLA olumsuzluk veya pazarlama tuzağı gibi sunma (tonik, serum ve kremlerde bu tamamen normaldir).
+- Düşük oranlarda bile etkili olan veya yasal üst sınırı düşük olan içeriklerin (BHA/Salisilik Asit maks. %2, Retinol %0.1-1, Çay Ağacı Yağı, Peptitler, Hyaluronik Asit, antioksidan stabilizatör olarak eklenen eser miktardaki C/E vitamini) listenin ortasında veya sonunda olmasını normal kabul et; bunlara asla "eser miktarda / tuzak" deme.
+- Bunun yerine formülün bazının (kurutucu alkol, parfüm, nemlendirici ve yatıştırıcı desteği) ana aktiflerle uyumlu olup olmadığını değerlendir; yalnızca gerçekten yüksek oran gerektiren bir ana iddia maddesi koruyuculardan veya parfümden sonraya atılmışsa buna kısaca değin.`;
+
 const FULL_IMAGE_PROMPT = `Sen bir kozmetik içerik (INCI) analiz uzmanısın. Verilen ürün etiketindeki tüm içerikleri sırasıyla analiz et.
 SADECE saf JSON döndür; markdown, kod bloğu veya ek açıklama ekleme. Şu JSON formatında, Türkçe yanıt ver:
 {
   "overallStatus": "Güvenli" | "Dikkatli Kullanılmalı" | "Yüksek Risk",
   "summary": "2 cümlelik net Türkçe özet",
-  "marketingTrap": "İçerikler çoktan aza sıralanır. İlk 5 maddeyi (Gerçek Baz ve Etkin Aktifler) son sıradaki maddelerle (Eser Miktar / Pazarlama İçerikleri) karşılaştıran Türkçe yorum",
+  "marketingTrap": "Formülasyon mantığını 2 kısa Türkçe cümlede değerlendiren yorum",
   "items": [{ "name": string, "role": "kısa rol", "comedogenic": 0-5 tam sayı, "safety": 1-10 tam sayı (10 en riskli), "fungalSafe": boolean, "warning": "yalnızca gerçek risk uyarısı veya null" }]
 }
+${FORMULATION_LOGIC_RULE}
 "warning" alanına YALNIZCA gerçek risk, tahriş, alerji, komedojenik veya kurutma uyarılarını yaz; "Bariyer onarımı için mükemmeldir" veya "Akne karşıtı stabil formdur" gibi olumlu faydaları ASLA "warning" alanına yazma (olumlu açıklamaları "role" veya genel özet içinde belirt, risk yoksa "warning": null bırak).
 Listedeki sırayı koru.`;
 
@@ -290,7 +299,9 @@ const analyzeHybridText = async (cleanText) => {
     const skinProfile = await getSkinProfile();
     const profileLine = buildSkinProfileLine(skinProfile);
     const cacheId =
-        names.map(normalizeKey).join('|') + (profileLine ? `::${normalizeKey(profileLine)}` : '');
+        names.map(normalizeKey).join('|') +
+        (profileLine ? `::${normalizeKey(profileLine)}` : '') +
+        '::fl2';
     const cached = await getCachedScan(cacheId);
     if (cached) {
         console.log('Tarayıcı: Önbellekten 0 ms sürede getirildi.');
@@ -315,7 +326,7 @@ const analyzeHybridText = async (cleanText) => {
 Aşağıda bir ürünün TAM içerik listesi (çoktan aza doğru) verilmiştir.
 SADECE saf JSON döndür; markdown veya ek açıklama yazma.${profileLine ? `\n${profileLine}` : ''}
 
-TAM LİSTE (Özet ve Pazarlama Tuzağı yorumu için tüm sırayı dikkate al):
+TAM LİSTE (Özet ve Formülasyon Mantığı yorumu için tüm sırayı dikkate al):
 ${names.join(', ')}
 
 ${unknownNamesList.length > 0
@@ -328,9 +339,10 @@ ${unknownNamesList.join(', ')}`
 {
   "overallStatus": "Güvenli" | "Dikkatli Kullanılmalı" | "Yüksek Risk",
   "summary": "2 cümlelik net Türkçe özet",
-  "marketingTrap": "İçerikler çoktan aza sıralanır. İlk 5 madde (Gerçek Baz ve Etkin Aktifler) ile son sıradaki maddeleri (Eser Miktar / Pazarlama İçerikleri) karşılaştıran keskin Türkçe yorum",
+  "marketingTrap": "Formülasyon mantığını 2 kısa Türkçe cümlede değerlendiren yorum",
   "unknownItems": [{ "name": "orijinal madde adı", "role": "kısa rol", "comedogenic": 0-5, "safety": 1-10 (10 en riskli), "fungalSafe": boolean, "warning": "yalnızca gerçek risk uyarısı veya null" }]
 }
+${FORMULATION_LOGIC_RULE}
 "warning" alanına YALNIZCA gerçek risk, tahriş, alerji, komedojenik veya kurutma uyarılarını yaz; "Bariyer onarımı için mükemmeldir" veya "Akne karşıtı stabil formdur" gibi olumlu faydaları ASLA "warning" alanına yazma (olumlu açıklamaları "role" veya genel özet içinde belirt, risk yoksa "warning": null bırak).`;
 
     const raw = await callGeminiJson([{ text: hybridPrompt }], false);

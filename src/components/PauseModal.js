@@ -9,7 +9,8 @@ import {
   Platform,
   StyleSheet,
 } from 'react-native';
-import { COLORS } from '../theme';
+import { FONT } from '../theme';
+import { useThemedStyles } from '../context/ThemeContext';
 import { formatPauseLabel } from '../services/storageService';
 
 /**
@@ -17,6 +18,7 @@ import { formatPauseLabel } from '../services/storageService';
  * onConfirm({ paused: true, pausedUntil: string | null }) çağırır.
  */
 export default function PauseModal({ visible, itemName, onClose, onConfirm }) {
+  const { styles, colors: COLORS } = useThemedStyles(createStyles);
   const [mode, setMode] = useState('duration'); // 'indefinite' | 'duration'
   const [amount, setAmount] = useState('7');
   const [unit, setUnit] = useState('day'); // 'day' | 'week'
@@ -159,25 +161,25 @@ export default function PauseModal({ visible, itemName, onClose, onConfirm }) {
   );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (COLORS) => StyleSheet.create({
   overlay: {
     flex: 1,
     backgroundColor: 'rgba(15, 23, 42, 0.5)',
     justifyContent: 'center',
     padding: 20,
   },
-  card: {
+  card: { borderColor: COLORS.border, borderWidth: 1,
     backgroundColor: COLORS.surface,
-    borderRadius: 20,
+    borderRadius: 22,
     padding: 20,
   },
-  title: { fontSize: 18, fontWeight: '700', color: COLORS.text },
-  subtitle: { fontSize: 13, color: COLORS.textSecondary, marginTop: 4, marginBottom: 14, lineHeight: 19 },
+  title: { fontSize: 18, fontFamily: FONT.bold, color: COLORS.text },
+  subtitle: { fontFamily: FONT.regular, fontSize: 13, color: COLORS.textSecondary, marginTop: 4, marginBottom: 14, lineHeight: 19 },
   optionCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    padding: 12,
-    borderRadius: 14,
+    padding: 18,
+    borderRadius: 22,
     borderWidth: 1,
     borderColor: COLORS.border,
     backgroundColor: COLORS.background,
@@ -200,14 +202,14 @@ const styles = StyleSheet.create({
   },
   radioOn: { borderColor: COLORS.primary },
   radioDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: COLORS.primary },
-  optionTitle: { fontSize: 14, fontWeight: '700', color: COLORS.text },
-  optionDesc: { fontSize: 12, color: COLORS.textSecondary, marginTop: 2 },
+  optionTitle: { fontSize: 14, fontFamily: FONT.bold, color: COLORS.text },
+  optionDesc: { fontFamily: FONT.regular, fontSize: 12, color: COLORS.textSecondary, marginTop: 2 },
   durationBox: {
     backgroundColor: COLORS.background,
-    borderRadius: 14,
+    borderRadius: 22,
     borderWidth: 1,
     borderColor: COLORS.border,
-    padding: 12,
+    padding: 18,
     marginBottom: 8,
   },
   durationRow: { flexDirection: 'row', alignItems: 'center' },
@@ -217,10 +219,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     textAlign: 'center',
     fontSize: 18,
-    fontWeight: '700',
+    fontFamily: FONT.bold,
     color: COLORS.text,
-    backgroundColor: COLORS.surface,
-    borderRadius: 10,
+    backgroundColor: COLORS.surfaceSoft,
+    borderRadius: 16,
     borderWidth: 1,
     borderColor: COLORS.primary,
     marginRight: 10,
@@ -229,7 +231,7 @@ const styles = StyleSheet.create({
   unitChip: {
     flex: 1,
     paddingVertical: 10,
-    borderRadius: 10,
+    borderRadius: 999,
     borderWidth: 1,
     borderColor: COLORS.border,
     backgroundColor: COLORS.surface,
@@ -237,19 +239,19 @@ const styles = StyleSheet.create({
     marginHorizontal: 4,
   },
   unitChipOn: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
-  unitText: { fontSize: 14, fontWeight: '600', color: COLORS.text },
-  unitTextOn: { color: '#FFFFFF', fontWeight: '700' },
-  previewText: { marginTop: 8, fontSize: 12, fontWeight: '600', color: COLORS.primary },
-  error: { marginTop: 6, fontSize: 12, color: COLORS.danger },
+  unitText: { fontSize: 14, fontFamily: FONT.semibold, color: COLORS.text },
+  unitTextOn: { color: COLORS.primaryText, fontFamily: FONT.bold },
+  previewText: { marginTop: 8, fontSize: 12, fontFamily: FONT.semibold, color: COLORS.primary },
+  error: { fontFamily: FONT.regular, marginTop: 6, fontSize: 12, color: COLORS.danger },
   actions: { flexDirection: 'row', marginTop: 14 },
-  btn: { flex: 1, paddingVertical: 13, borderRadius: 12, alignItems: 'center' },
+  btn: { flex: 1, paddingVertical: 13, borderRadius: 999, alignItems: 'center' },
   btnGhost: {
     backgroundColor: COLORS.background,
     borderWidth: 1,
     borderColor: COLORS.border,
     marginRight: 8,
   },
-  btnGhostText: { color: COLORS.textSecondary, fontWeight: '600' },
+  btnGhostText: { color: COLORS.textSecondary, fontFamily: FONT.semibold },
   btnPrimary: { backgroundColor: COLORS.warning, marginLeft: 8 },
-  btnPrimaryText: { color: '#FFFFFF', fontWeight: '700' },
+  btnPrimaryText: { color: COLORS.primaryText, fontFamily: FONT.bold },
 });

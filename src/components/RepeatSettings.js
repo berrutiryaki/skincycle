@@ -1,6 +1,7 @@
 import React from 'react';
 import { View, Text, StyleSheet } from 'react-native';
-import { COLORS } from '../theme';
+import { FONT } from '../theme';
+import { useThemedStyles } from '../context/ThemeContext';
 import Chip from './Chip';
 
 const COUNTS = [0, 1, 2, 3];
@@ -8,6 +9,7 @@ const INTERVALS = [15, 30];
 
 /** "Tamamlanmazsa tekrar hatırlat" ayarı: tekrar sayısı (0 = kapalı) ve aralık. */
 export default function RepeatSettings({ count, interval, onChange }) {
+  const { styles, colors: COLORS } = useThemedStyles(createStyles);
   return (
     <View>
       <Text style={styles.label}>Tamamlanmazsa tekrar hatırlat</Text>
@@ -40,8 +42,8 @@ export default function RepeatSettings({ count, interval, onChange }) {
   );
 }
 
-const styles = StyleSheet.create({
-  label: { fontSize: 14, fontWeight: '600', color: COLORS.text, marginTop: 14, marginBottom: 8 },
-  sub: { fontSize: 12, color: COLORS.textSecondary, marginBottom: 6 },
+const createStyles = (COLORS) => StyleSheet.create({
+  label: { fontSize: 14, fontFamily: FONT.semibold, color: COLORS.text, marginTop: 14, marginBottom: 8 },
+  sub: { fontFamily: FONT.regular, fontSize: 12, color: COLORS.textSecondary, marginBottom: 6 },
   wrap: { flexDirection: 'row', flexWrap: 'wrap' },
 });

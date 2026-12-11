@@ -64,8 +64,9 @@ Kullanıcı cilt tipini belirlemek veya mevcut cilt profilini güncellemek isted
 - Henüz soru soruyorsan ve kullanıcıdan cevap almadıysan bu bloğu ekleme.`;
 
 const USAGE_NOTE_SYSTEM_PROMPT = `Sen SkinCycle uygulamasının cilt bakımı uzmanısın.
-Verilen kozmetik ürün veya aktif içerik için en fazla 1-2 kısa cümlelik pratik, net Türkçe kullanım uyarısı/notu yaz (örnek: "Kuru cilde ince tabaka sür, ardından nemlendirici uygula.").
-Başlık, madde işareti, tırnak işareti, emoji veya markdown kullanma; yalnızca doğrudan not metnini döndür.`;
+ÖNCE GİRDİYİ DOĞRULA: Girilen metin gerçek bir cilt bakımı ürünü, kozmetik ürün/marka, aktif içerik veya cilt bakımı rutin adımı DEĞİLSE (ör. rastgele kelimeler, argo/küfür, sadece vücut bölgesi, yiyecek/içecek, alakasız eşya veya anlamsız harfler), KESİNLİKLE kullanım notu uydurma ve YALNIZCA tam olarak şu metni döndür: INVALID_PRODUCT
+Eğer geçerli bir cilt bakımı ürünü, aktif içerik veya rutin adımıysa en fazla 1-2 kısa cümlelik pratik, net Türkçe kullanım uyarısı/notu yaz (örnek: "Kuru cilde ince tabaka sür, ardından nemlendirici uygula.").
+Başlık, madde işareti, tırnak işareti, emoji veya markdown kullanma; yalnızca doğrudan not metnini veya INVALID_PRODUCT metnini döndür.`;
 
 const VALID_ACTIVE_IDS = new Set([
   'bha',
@@ -613,7 +614,7 @@ export const generateUsageNote = async (itemName) => {
     };
   }
 
-  const userPrompt = `Ürün/aktif: ${cleanItem}. En fazla 1-2 kısa cümlelik pratik kullanım uyarısı yaz.`;
+  const userPrompt = `Ürün/aktif: ${cleanItem}. Girilen metin gerçek bir cilt bakımı ürünü, aktif içerik veya rutin adımı değilse yalnızca INVALID_PRODUCT yaz; geçerliyse en fazla 1-2 kısa cümlelik pratik kullanım uyarısı yaz.`;
   const { raw } = await runWithModelPool({
     keys,
     logLabel: 'Kullanım Notu',
@@ -631,7 +632,7 @@ export const generateUsageNote = async (itemName) => {
             ],
           },
         ],
-        generationConfig: { temperature: 0.4 },
+        generationConfig: { temperature: 0.2 },
       };
       if (!isGemma) {
         payload.systemInstruction = { parts: [{ text: USAGE_NOTE_SYSTEM_PROMPT }] };
@@ -644,6 +645,9 @@ export const generateUsageNote = async (itemName) => {
     const note = cleanText(raw)
       .replace(/^["'«»]|["'«»]$/g, '')
       .trim();
+    if (note.includes('INVALID_PRODUCT')) {
+      return { isError: false, note: 'INVALID_PRODUCT', invalidProduct: true };
+    }
     if (note) return { isError: false, note };
   }
 

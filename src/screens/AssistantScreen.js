@@ -25,8 +25,10 @@ import {
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Clipboard from 'expo-clipboard';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
-import { COLORS } from '../theme';
+import { FONT } from '../theme';
+import { useThemedStyles } from '../context/ThemeContext';
 import { askAssistant } from '../services/assistantService';
 import {
     applyRoutineAction,
@@ -48,6 +50,7 @@ const QUICK_QUESTIONS = [
 ];
 
 function ActionCard({ message, onApply, applying }) {
+  const { styles, colors: COLORS } = useThemedStyles(createStyles);
     const { action, actionApplied } = message;
     if (!action) return null;
 
@@ -86,7 +89,7 @@ function ActionCard({ message, onApply, applying }) {
                 disabled={actionApplied || applying}
             >
                 {applying ? (
-                    <ActivityIndicator size="small" color="#FFFFFF" />
+                    <ActivityIndicator size="small" color={COLORS.primaryText} />
                 ) : (
                     <Text style={[styles.applyBtnText, actionApplied && styles.applyBtnDoneText]}>
                         {actionApplied ? '✓ Rutinlerine Uygulandı' : '✓ Rutinlerime Uygula'}
@@ -98,6 +101,7 @@ function ActionCard({ message, onApply, applying }) {
 }
 
 function ProfileActionCard({ message, onApply, applying }) {
+  const { styles, colors: COLORS } = useThemedStyles(createStyles);
     const { profileAction, profileActionApplied } = message;
     if (!profileAction) return null;
 
@@ -139,7 +143,7 @@ function ProfileActionCard({ message, onApply, applying }) {
                 disabled={profileActionApplied || applying}
             >
                 {applying ? (
-                    <ActivityIndicator size="small" color="#FFFFFF" />
+                    <ActivityIndicator size="small" color={COLORS.primaryText} />
                 ) : (
                     <Text
                         style={[
@@ -169,6 +173,7 @@ function Bubble({
     onApplyProfileAction,
     applyingId,
 }) {
+  const { styles, colors: COLORS } = useThemedStyles(createStyles);
     const isUser = message.role === 'user';
 
     if (isUser && isEditing) {
@@ -214,20 +219,43 @@ function Bubble({
     return (
         <View style={styles.messageGroup}>
             <View style={[styles.row, isUser ? styles.rowUser : styles.rowAssistant]}>
-                <TouchableOpacity
-                    activeOpacity={0.85}
-                    delayLongPress={260}
-                    onLongPress={() => onLongPressMessage(message)}
-                    style={[
-                        styles.bubble,
-                        isUser ? styles.bubbleUser : styles.bubbleAssistant,
-                        message.isError && styles.bubbleError,
-                    ]}
-                >
-                    <Text style={[styles.bubbleText, isUser && styles.bubbleTextUser]}>
-                        {message.text}
-                    </Text>
-                </TouchableOpacity>
+                {isUser ? (
+                    <TouchableOpacity
+                        activeOpacity={0.85}
+                        delayLongPress={260}
+                        onLongPress={() => onLongPressMessage(message)}
+                        style={[styles.bubble, styles.bubbleUser]}
+                    >
+                        <Text style={[styles.bubbleText, styles.bubbleTextUser]}>
+                            {message.text}
+                        </Text>
+                    </TouchableOpacity>
+                ) : message.isError ? (
+                    <TouchableOpacity
+                        activeOpacity={0.85}
+                        delayLongPress={260}
+                        onLongPress={() => onLongPressMessage(message)}
+                        style={styles.bubbleError}
+                    >
+                        <Text style={[styles.bubbleText, styles.bubbleTextError]}>
+                            {message.text}
+                        </Text>
+                    </TouchableOpacity>
+                ) : (
+                    <TouchableOpacity
+                        activeOpacity={0.85}
+                        delayLongPress={260}
+                        onLongPress={() => onLongPressMessage(message)}
+                        style={styles.bubbleAssistant}
+                    >
+                        <View style={styles.botIconBadge}>
+                            <Ionicons name="sparkles" size={13} color={COLORS.primary} />
+                        </View>
+                        <View style={styles.botTextWrap}>
+                            <Text style={styles.bubbleTextAssistant}>{message.text}</Text>
+                        </View>
+                    </TouchableOpacity>
+                )}
             </View>
             {!isUser && !!message.action && (
                 <ActionCard
@@ -248,6 +276,7 @@ function Bubble({
 }
 
 export default function AssistantScreen({ navigation, route }) {
+  const { styles, colors: COLORS } = useThemedStyles(createStyles);
     const insets = useSafeAreaInsets();
     const [sessions, setSessions] = useState([]);
     const [activeId, setActiveId] = useState(null);
@@ -391,12 +420,34 @@ export default function AssistantScreen({ navigation, route }) {
         }
     };
 
+    const stopGeneration = useCallback(() => {
+        if (abortControllerRef.current) {
+            abortControllerRef.current.abort();
+            abortControllerRef.current = null;
+        }
+        setLoadingId(null);
+    }, []);
+
     const startNewChat = useCallback(() => {
+        stopGeneration();
         setActiveId(null);
         setEditingMsgId(null);
         setEditingText('');
         setInput('');
-    }, []);
+    }, [stopGeneration]);
+
+    useEffect(() => {
+        const unsubTab = navigation?.addListener('tabPress', () => {
+            if (navigation.isFocused()) {
+                Keyboard.dismiss();
+                setMenuMessage(null);
+                setDrawerVisible(false);
+                slide.setValue(-DRAWER_WIDTH);
+                startNewChat();
+            }
+        });
+        return () => unsubTab?.();
+    }, [navigation, slide, startNewChat]);
 
     const selectSession = (id) => {
         setActiveId(id);
@@ -423,14 +474,6 @@ export default function AssistantScreen({ navigation, route }) {
             },
         ]);
     };
-
-    const stopGeneration = useCallback(() => {
-        if (abortControllerRef.current) {
-            abortControllerRef.current.abort();
-            abortControllerRef.current = null;
-        }
-        setLoadingId(null);
-    }, []);
 
     /* ------------------------ Uzun basma menüsü ------------------------ */
     const openMessageMenu = useCallback((message) => {
@@ -492,7 +535,7 @@ export default function AssistantScreen({ navigation, route }) {
                 </TouchableOpacity>
             ),
         });
-    }, [navigation, openDrawer, startNewChat]);
+    }, [navigation, openDrawer, startNewChat, styles, COLORS]);
 
     /* ------------------------------ Gönderme ------------------------------ */
     const requestAssistantReply = async (sessionId, nextMessages) => {
@@ -678,10 +721,16 @@ export default function AssistantScreen({ navigation, route }) {
             : {};
 
     return (
-        <Wrapper
-            style={[styles.container, Platform.OS === 'android' && { paddingBottom: keyboardPad }]}
-            {...wrapperProps}
+        <LinearGradient
+            colors={COLORS.screenGradient}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={{ flex: 1 }}
         >
+            <Wrapper
+                style={[styles.container, Platform.OS === 'android' && { paddingBottom: keyboardPad }]}
+                {...wrapperProps}
+            >
             {messages.length === 0 ? (
                 <View style={styles.empty}>
                     <Ionicons name="sparkles-outline" size={40} color={COLORS.primary} />
@@ -704,6 +753,7 @@ export default function AssistantScreen({ navigation, route }) {
             ) : (
                 <FlatList
                     ref={listRef}
+                    style={{ backgroundColor: 'transparent' }}
                     data={messages}
                     keyExtractor={(m) => m.id}
                     renderItem={({ item }) => (
@@ -728,8 +778,13 @@ export default function AssistantScreen({ navigation, route }) {
                     ListFooterComponent={
                         loading ? (
                             <View style={[styles.row, styles.rowAssistant]}>
-                                <View style={[styles.bubble, styles.bubbleAssistant]}>
-                                    <Text style={styles.typing}>Yazıyor...</Text>
+                                <View style={styles.bubbleAssistant}>
+                                    <View style={styles.botIconBadge}>
+                                        <Ionicons name="sparkles" size={13} color={COLORS.primary} />
+                                    </View>
+                                    <View style={styles.botTextWrap}>
+                                        <Text style={styles.typing}>Yazıyor...</Text>
+                                    </View>
                                 </View>
                             </View>
                         ) : null
@@ -740,7 +795,7 @@ export default function AssistantScreen({ navigation, route }) {
             {copiedToast && (
                 <View style={styles.toastWrap} pointerEvents="none">
                     <View style={styles.toast}>
-                        <Ionicons name="checkmark-circle" size={16} color="#FFFFFF" />
+                        <Ionicons name="checkmark-circle" size={16} color={COLORS.primaryText} />
                         <Text style={styles.toastText}>Kopyalandı</Text>
                     </View>
                 </View>
@@ -764,7 +819,7 @@ export default function AssistantScreen({ navigation, route }) {
                         onPress={stopGeneration}
                         accessibilityLabel="Yanıtı durdur"
                     >
-                        <Ionicons name="stop" size={18} color="#FFFFFF" />
+                        <Ionicons name="stop" size={18} color={COLORS.primaryText} />
                     </TouchableOpacity>
                 ) : (
                     <TouchableOpacity
@@ -772,7 +827,7 @@ export default function AssistantScreen({ navigation, route }) {
                         onPress={() => send()}
                         disabled={!input.trim()}
                     >
-                        <Ionicons name="send" size={18} color="#FFFFFF" />
+                        <Ionicons name="send" size={18} color={COLORS.primaryText} />
                     </TouchableOpacity>
                 )}
             </View>
@@ -883,17 +938,18 @@ export default function AssistantScreen({ navigation, route }) {
                     </Animated.View>
                 </View>
             </Modal>
-        </Wrapper>
+            </Wrapper>
+        </LinearGradient>
     );
 }
 
-const styles = StyleSheet.create({
-    container: { flex: 1, backgroundColor: COLORS.background },
+const createStyles = (COLORS) => StyleSheet.create({
+    container: { flex: 1, backgroundColor: 'transparent' },
     headerBtn: { paddingHorizontal: 14 },
     empty: { flex: 1, padding: 24, alignItems: 'center', justifyContent: 'center' },
-    emptyTitle: { fontSize: 18, fontWeight: '700', color: COLORS.text, marginTop: 12 },
+    emptyTitle: { fontSize: 18, fontFamily: FONT.bold, color: COLORS.text, marginTop: 12 },
     emptyDesc: {
-        fontSize: 14,
+        fontFamily: FONT.regular, fontSize: 14,
         color: COLORS.textSecondary,
         textAlign: 'center',
         marginTop: 6,
@@ -905,38 +961,71 @@ const styles = StyleSheet.create({
         backgroundColor: COLORS.surface,
         borderWidth: 1,
         borderColor: COLORS.primary,
-        borderRadius: 16,
+        borderRadius: 999,
         paddingVertical: 12,
         paddingHorizontal: 16,
         marginBottom: 10,
     },
-    chipText: { color: COLORS.primary, fontWeight: '600', fontSize: 14, textAlign: 'center' },
-    list: { padding: 16 },
-    messageGroup: { marginBottom: 10 },
-    row: { flexDirection: 'row' },
+    chipText: { color: COLORS.primary, fontFamily: FONT.semibold, fontSize: 14, textAlign: 'center' },
+    list: { paddingHorizontal: 16, paddingVertical: 14 },
+    messageGroup: { marginBottom: 14 },
+    row: { flexDirection: 'row', width: '100%' },
     rowUser: { justifyContent: 'flex-end' },
     rowAssistant: { justifyContent: 'flex-start' },
-    bubble: { maxWidth: '82%', paddingVertical: 10, paddingHorizontal: 14, borderRadius: 18 },
-    bubbleUser: { backgroundColor: COLORS.primary, borderBottomRightRadius: 4 },
+    bubble: { maxWidth: '82%', paddingVertical: 11, paddingHorizontal: 15, borderRadius: 20 },
+    bubbleUser: { backgroundColor: COLORS.primary, borderBottomRightRadius: 6 },
     bubbleAssistant: {
-        backgroundColor: COLORS.surface,
-        borderWidth: 1,
-        borderColor: COLORS.border,
-        borderBottomLeftRadius: 4,
+        flex: 1,
+        flexDirection: 'row',
+        alignItems: 'flex-start',
+        backgroundColor: 'transparent',
+        borderWidth: 0,
+        paddingVertical: 4,
+        paddingHorizontal: 2,
     },
-    bubbleError: { backgroundColor: COLORS.dangerLight, borderColor: COLORS.danger },
-    bubbleText: { fontSize: 15, lineHeight: 21, color: COLORS.text },
-    bubbleTextUser: { color: '#FFFFFF' },
+    botIconBadge: {
+        width: 24,
+        height: 24,
+        borderRadius: 12,
+        backgroundColor: COLORS.primarySoft,
+        alignItems: 'center',
+        justifyContent: 'center',
+        marginRight: 10,
+        marginTop: 1,
+        flexShrink: 0,
+    },
+    botTextWrap: {
+        flex: 1,
+        flexShrink: 1,
+    },
+    bubbleError: {
+        backgroundColor: COLORS.dangerSoft,
+        borderWidth: 0,
+        borderRadius: 18,
+        paddingVertical: 12,
+        paddingHorizontal: 15,
+        maxWidth: '92%',
+    },
+    bubbleText: { fontFamily: FONT.regular, fontSize: 15, lineHeight: 22, color: COLORS.text },
+    bubbleTextAssistant: {
+        fontFamily: FONT.regular,
+        fontSize: 15,
+        lineHeight: 23,
+        color: COLORS.text,
+        flexShrink: 1,
+    },
+    bubbleTextUser: { color: COLORS.primaryText },
+    bubbleTextError: { color: COLORS.danger, lineHeight: 22 },
     inlineEditCard: {
         width: '92%',
         backgroundColor: COLORS.surface,
-        borderRadius: 16,
+        borderRadius: 22,
         borderWidth: 1.5,
         borderColor: COLORS.primary,
-        padding: 12,
+        padding: 18,
     },
-    inlineEditInput: {
-        fontSize: 15,
+    inlineEditInput: { backgroundColor: COLORS.surfaceSoft,
+        fontFamily: FONT.regular, fontSize: 15,
         lineHeight: 21,
         color: COLORS.text,
         minHeight: 44,
@@ -952,21 +1041,21 @@ const styles = StyleSheet.create({
     inlineCancelBtn: {
         paddingHorizontal: 14,
         paddingVertical: 8,
-        borderRadius: 10,
+        borderRadius: 999,
         backgroundColor: COLORS.background,
         borderWidth: 1,
         borderColor: COLORS.border,
         marginRight: 8,
     },
-    inlineCancelText: { fontSize: 13, fontWeight: '600', color: COLORS.textSecondary },
+    inlineCancelText: { fontSize: 13, fontFamily: FONT.semibold, color: COLORS.textSecondary },
     inlineSaveBtn: {
         paddingHorizontal: 16,
         paddingVertical: 8,
-        borderRadius: 10,
+        borderRadius: 999,
         backgroundColor: COLORS.primary,
     },
     inlineSaveBtnOff: { backgroundColor: COLORS.border },
-    inlineSaveText: { fontSize: 13, fontWeight: '700', color: '#FFFFFF' },
+    inlineSaveText: { fontSize: 13, fontFamily: FONT.bold, color: COLORS.primaryText },
     menuOverlay: {
         flex: 1,
         backgroundColor: 'rgba(15, 23, 42, 0.45)',
@@ -978,7 +1067,7 @@ const styles = StyleSheet.create({
         width: '100%',
         maxWidth: 320,
         backgroundColor: COLORS.surface,
-        borderRadius: 18,
+        borderRadius: 22,
         overflow: 'hidden',
         borderWidth: 1,
         borderColor: COLORS.border,
@@ -996,7 +1085,7 @@ const styles = StyleSheet.create({
     menuItemText: {
         marginLeft: 12,
         fontSize: 15,
-        fontWeight: '600',
+        fontFamily: FONT.semibold,
         color: COLORS.text,
     },
     toastWrap: {
@@ -1016,25 +1105,25 @@ const styles = StyleSheet.create({
     },
     toastText: {
         marginLeft: 6,
-        color: '#FFFFFF',
+        color: COLORS.primaryText,
         fontSize: 13,
-        fontWeight: '600',
+        fontFamily: FONT.semibold,
     },
     actionCard: {
         marginTop: 8,
-        maxWidth: '90%',
+        maxWidth: '94%',
         backgroundColor: COLORS.surface,
-        borderRadius: 16,
+        borderRadius: 20,
         borderWidth: 1,
-        borderColor: COLORS.primary,
-        padding: 14,
+        borderColor: COLORS.border,
+        padding: 18,
     },
     actionHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 8 },
     actionSummary: {
         flex: 1,
         marginLeft: 6,
         fontSize: 14,
-        fontWeight: '700',
+        fontFamily: FONT.bold,
         color: COLORS.text,
     },
     actionSteps: { marginBottom: 10 },
@@ -1042,16 +1131,16 @@ const styles = StyleSheet.create({
     actionStepBullet: {
         width: 14,
         fontSize: 14,
-        fontWeight: '700',
+        fontFamily: FONT.bold,
         color: COLORS.primary,
     },
-    actionStepName: { fontSize: 13, fontWeight: '600', color: COLORS.text, lineHeight: 18 },
-    actionStepLinked: { fontSize: 11, fontWeight: '700', color: COLORS.primary },
-    actionStepDays: { fontWeight: '400', color: COLORS.textSecondary },
-    actionStepNote: { fontSize: 12, color: COLORS.textSecondary, marginTop: 1, lineHeight: 16 },
+    actionStepName: { fontSize: 13, fontFamily: FONT.semibold, color: COLORS.text, lineHeight: 18 },
+    actionStepLinked: { fontSize: 11, fontFamily: FONT.bold, color: COLORS.primary },
+    actionStepDays: { fontFamily: FONT.regular, color: COLORS.textSecondary },
+    actionStepNote: { fontFamily: FONT.regular, fontSize: 12, color: COLORS.textSecondary, marginTop: 1, lineHeight: 16 },
     applyBtn: {
         backgroundColor: COLORS.primary,
-        borderRadius: 12,
+        borderRadius: 999,
         paddingVertical: 11,
         alignItems: 'center',
     },
@@ -1060,18 +1149,18 @@ const styles = StyleSheet.create({
         borderWidth: 1,
         borderColor: COLORS.primary,
     },
-    applyBtnText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
+    applyBtnText: { color: COLORS.primaryText, fontSize: 14, fontFamily: FONT.bold },
     applyBtnDoneText: { color: COLORS.primary },
     profilePreview: { marginBottom: 10 },
     profileRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 6 },
-    profileLabel: { fontSize: 12, fontWeight: '600', color: COLORS.textSecondary, marginRight: 6 },
+    profileLabel: { fontSize: 12, fontFamily: FONT.semibold, color: COLORS.textSecondary, marginRight: 6 },
     profileBadge: {
         backgroundColor: COLORS.primaryLight,
         paddingHorizontal: 9,
         paddingVertical: 3,
-        borderRadius: 8,
+        borderRadius: 999,
     },
-    profileBadgeText: { fontSize: 12, fontWeight: '700', color: COLORS.primary },
+    profileBadgeText: { fontSize: 12, fontFamily: FONT.bold, color: COLORS.primary },
     profileConcernsWrap: { flexDirection: 'row', flexWrap: 'wrap', marginBottom: 4 },
     profileConcernChip: {
         backgroundColor: COLORS.background,
@@ -1079,14 +1168,14 @@ const styles = StyleSheet.create({
         borderColor: COLORS.border,
         paddingHorizontal: 8,
         paddingVertical: 3,
-        borderRadius: 10,
+        borderRadius: 999,
         marginRight: 6,
         marginBottom: 4,
     },
-    profileConcernText: { fontSize: 11, fontWeight: '600', color: COLORS.text },
-    typing: { fontSize: 14, color: COLORS.textSecondary, fontStyle: 'italic' },
+    profileConcernText: { fontSize: 11, fontFamily: FONT.semibold, color: COLORS.text },
+    typing: { fontFamily: FONT.regular, fontSize: 14, lineHeight: 24, color: COLORS.textSecondary, fontStyle: 'italic' },
     typingStandalone: {
-        marginTop: 8,
+        fontFamily: FONT.regular, marginTop: 8,
         fontSize: 14,
         color: COLORS.textSecondary,
         fontStyle: 'italic',
@@ -1100,9 +1189,9 @@ const styles = StyleSheet.create({
         borderTopColor: COLORS.border,
     },
     input: {
-        flex: 1,
+        fontFamily: FONT.regular, flex: 1,
         maxHeight: 110,
-        backgroundColor: COLORS.background,
+        backgroundColor: COLORS.surfaceSoft,
         borderWidth: 1,
         borderColor: COLORS.border,
         borderRadius: 20,
@@ -1145,15 +1234,15 @@ const styles = StyleSheet.create({
         justifyContent: 'space-between',
         marginBottom: 14,
     },
-    drawerTitle: { fontSize: 22, fontWeight: '700', color: COLORS.text },
+    drawerTitle: { fontSize: 22, fontFamily: FONT.bold, color: COLORS.text },
     newChatBtn: {
         backgroundColor: COLORS.primary,
-        borderRadius: 14,
+        borderRadius: 999,
         paddingVertical: 12,
         alignItems: 'center',
         marginBottom: 16,
     },
-    newChatText: { color: '#FFFFFF', fontWeight: '700', fontSize: 15 },
+    newChatText: { color: COLORS.primaryText, fontFamily: FONT.bold, fontSize: 15 },
     drawerEmpty: { color: COLORS.textSecondary, textAlign: 'center', marginTop: 24 },
     sessionRow: {
         flexDirection: 'row',
@@ -1164,6 +1253,6 @@ const styles = StyleSheet.create({
         marginBottom: 6,
     },
     sessionRowActive: { backgroundColor: COLORS.primaryLight },
-    sessionTitle: { flex: 1, fontSize: 15, color: COLORS.text, marginRight: 10 },
-    sessionTitleActive: { color: COLORS.primary, fontWeight: '700' },
+    sessionTitle: { fontFamily: FONT.regular, flex: 1, fontSize: 15, color: COLORS.text, marginRight: 10 },
+    sessionTitleActive: { color: COLORS.primary, fontFamily: FONT.bold },
 });

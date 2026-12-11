@@ -1,7 +1,8 @@
 import React from 'react';
 import { View, Text, Switch, TouchableOpacity, StyleSheet } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { COLORS } from '../theme';
+import { FONT } from '../theme';
+import { useThemedStyles } from '../context/ThemeContext';
 import { GROUP_META, formatTime } from '../utils/routineUtils';
 
 /** Sabah / Akşam rutini özet kartı. */
@@ -14,6 +15,7 @@ export default function GroupCard({
   onStart,
   onEdit,
 }) {
+  const { styles, colors: COLORS } = useThemedStyles(createStyles);
   const meta = GROUP_META[group.id];
 
   return (
@@ -48,7 +50,7 @@ export default function GroupCard({
 
       <View style={styles.actions}>
         <TouchableOpacity style={[styles.btn, styles.btnPrimary]} onPress={onStart}>
-          <Ionicons name="play" size={14} color="#FFFFFF" />
+          <Ionicons name="play" size={14} color={COLORS.primaryText} />
           <Text style={styles.btnPrimaryText}>Başlat</Text>
         </TouchableOpacity>
         <TouchableOpacity style={[styles.btn, styles.btnGhost]} onPress={onEdit}>
@@ -60,24 +62,24 @@ export default function GroupCard({
   );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (COLORS) => StyleSheet.create({
   card: {
     backgroundColor: COLORS.surface,
-    borderRadius: 16,
+    borderRadius: 22,
     borderWidth: 1,
     borderColor: COLORS.border,
-    padding: 16,
+    padding: 18,
     marginBottom: 12,
   },
   cardOff: { opacity: 0.75 },
   header: { flexDirection: 'row', alignItems: 'center' },
-  name: { flex: 1, marginLeft: 8, fontSize: 16, fontWeight: '700', color: COLORS.text },
+  name: { flex: 1, marginLeft: 8, fontSize: 16, fontFamily: FONT.bold, color: COLORS.text },
   timeRow: { flexDirection: 'row', alignItems: 'center', marginTop: 6 },
-  time: { marginLeft: 6, fontSize: 14, fontWeight: '600', color: COLORS.text },
-  repeat: { marginLeft: 8, fontSize: 12, color: COLORS.textSecondary },
-  offText: { marginLeft: 8, fontSize: 12, color: COLORS.warning },
-  steps: { marginTop: 8, fontSize: 13, color: COLORS.textSecondary },
-  done: { marginTop: 4, fontSize: 13, fontWeight: '600', color: COLORS.primary },
+  time: { marginLeft: 6, fontSize: 14, fontFamily: FONT.semibold, color: COLORS.text },
+  repeat: { fontFamily: FONT.regular, marginLeft: 8, fontSize: 12, color: COLORS.textSecondary },
+  offText: { fontFamily: FONT.regular, marginLeft: 8, fontSize: 12, color: COLORS.warning },
+  steps: { fontFamily: FONT.regular, marginTop: 8, fontSize: 13, color: COLORS.textSecondary },
+  done: { marginTop: 4, fontSize: 13, fontFamily: FONT.semibold, color: COLORS.primary },
   actions: { flexDirection: 'row', marginTop: 12 },
   btn: {
     flex: 1,
@@ -85,10 +87,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: 10,
-    borderRadius: 12,
+    borderRadius: 999,
   },
   btnPrimary: { backgroundColor: COLORS.primary, marginRight: 8 },
-  btnPrimaryText: { color: '#FFFFFF', fontWeight: '700', marginLeft: 6 },
+  btnPrimaryText: { color: COLORS.primaryText, fontFamily: FONT.bold, marginLeft: 6 },
   btnGhost: { backgroundColor: COLORS.primaryLight, marginLeft: 8 },
-  btnGhostText: { color: COLORS.primary, fontWeight: '700', marginLeft: 6 },
+  btnGhostText: { color: COLORS.primary, fontFamily: FONT.bold, marginLeft: 6 },
 });

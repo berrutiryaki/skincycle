@@ -14,8 +14,10 @@ import {
   StyleSheet,
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
+import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
-import { COLORS } from '../theme';
+import { FONT, softCardShadow } from '../theme';
+import { useThemedStyles } from '../context/ThemeContext';
 import db from '../data/ingredientsDb.json';
 import {
   analyzeIngredients,
@@ -86,15 +88,15 @@ const ACTIVE_RULES = [
   { id: 'niacinamide', regex: /\b(niacinamide|nicotinamide|niasinamid)\b/i },
 ];
 
-const STATUS_STYLE = {
-  Güvenli: { bg: COLORS.primaryLight, fg: COLORS.primary, icon: 'checkmark-circle' },
+const makeStatusStyle = (COLORS) => ({
+  Güvenli: { bg: COLORS.successSoft, fg: COLORS.success, icon: 'checkmark-circle' },
   'Dikkatli Kullanılmalı': { bg: COLORS.warningLight, fg: COLORS.warning, icon: 'alert-circle' },
   'Yüksek Risk': { bg: COLORS.dangerLight, fg: COLORS.danger, icon: 'warning' },
-};
+});
 
-const levelColor = (ratio) =>
+const levelColor = (ratio, COLORS) =>
   ratio <= 0.3
-    ? { bg: COLORS.primaryLight, fg: COLORS.primary }
+    ? { bg: COLORS.successSoft, fg: COLORS.success }
     : ratio <= 0.6
     ? { bg: COLORS.warningLight, fg: COLORS.warning }
     : { bg: COLORS.dangerLight, fg: COLORS.danger };
@@ -187,6 +189,7 @@ const computeRoutineCompatibility = (result, groups, routines) => {
 };
 
 function Badge({ label, bg, fg }) {
+  const { styles, colors: COLORS } = useThemedStyles(createStyles);
   return (
     <View style={[styles.badge, { backgroundColor: bg }]}>
       <Text style={[styles.badgeText, { color: fg }]}>{label}</Text>
@@ -195,10 +198,11 @@ function Badge({ label, bg, fg }) {
 }
 
 function ItemCard({ item }) {
-  const com = levelColor(item.comedogenic / 5);
-  const saf = levelColor(item.safety / 10);
+  const { styles, colors: COLORS } = useThemedStyles(createStyles);
+  const com = levelColor(item.comedogenic / 5, COLORS);
+  const saf = levelColor(item.safety / 10, COLORS);
   const fun = item.fungalSafe
-    ? { bg: COLORS.primaryLight, fg: COLORS.primary }
+    ? { bg: COLORS.successSoft, fg: COLORS.success }
     : { bg: COLORS.dangerLight, fg: COLORS.danger };
   const warningIsRisk = !!item.warning && hasGenuineRisk(item);
   return (
@@ -220,6 +224,8 @@ function ItemCard({ item }) {
 }
 
 export default function ScannerScreen({ navigation }) {
+  const { styles, colors: COLORS } = useThemedStyles(createStyles);
+  const STATUS_STYLE = useMemo(() => makeStatusStyle(COLORS), [COLORS]);
   const [mode, setMode] = useState('text'); // 'image' | 'text'
   const [text, setText] = useState('');
   const [image, setImage] = useState(null); // { uri, base64 }
@@ -521,28 +527,40 @@ export default function ScannerScreen({ navigation }) {
   );
 
   return (
-    <ScrollView
-      ref={scrollRef}
-      style={styles.container}
-      contentContainerStyle={{ padding: 16, paddingBottom: 40 }}
-      keyboardShouldPersistTaps="handled"
+    <LinearGradient
+      colors={COLORS.screenGradient}
+      start={{ x: 0, y: 0 }}
+      end={{ x: 1, y: 1 }}
+      style={{ flex: 1 }}
     >
+      <ScrollView
+        ref={scrollRef}
+        style={styles.container}
+        contentContainerStyle={{ padding: 16, paddingBottom: 40 }}
+        keyboardShouldPersistTaps="handled"
+      >
       <View style={styles.selectRow}>
         <TouchableOpacity
           style={[styles.selectBtn, loading && styles.selectBtnDisabled]}
           onPress={pickCamera}
           disabled={loading}
+          activeOpacity={0.8}
         >
-          <Ionicons name="camera-outline" size={22} color={COLORS.primary} />
-          <Text style={styles.selectText}>Kamerayla Çek</Text>
+          <Ionicons name="camera-outline" size={20} color={COLORS.primary} />
+          <Text style={styles.selectText} numberOfLines={1}>
+            Kamerayla Çek
+          </Text>
         </TouchableOpacity>
         <TouchableOpacity
           style={[styles.selectBtn, loading && styles.selectBtnDisabled]}
           onPress={pickGallery}
           disabled={loading}
+          activeOpacity={0.8}
         >
-          <Ionicons name="images-outline" size={22} color={COLORS.primary} />
-          <Text style={styles.selectText}>Galeriden Seç</Text>
+          <Ionicons name="images-outline" size={20} color={COLORS.primary} />
+          <Text style={styles.selectText} numberOfLines={1}>
+            Galeriden Seç
+          </Text>
         </TouchableOpacity>
         <TouchableOpacity
           style={[
@@ -552,9 +570,12 @@ export default function ScannerScreen({ navigation }) {
           ]}
           onPress={showTextMode}
           disabled={loading}
+          activeOpacity={0.8}
         >
-          <Ionicons name="document-text-outline" size={22} color={COLORS.primary} />
-          <Text style={styles.selectText}>Metin / Örnek</Text>
+          <Ionicons name="document-text-outline" size={20} color={COLORS.primary} />
+          <Text style={styles.selectText} numberOfLines={1}>
+            Metin Gir
+          </Text>
         </TouchableOpacity>
       </View>
 
@@ -587,7 +608,7 @@ export default function ScannerScreen({ navigation }) {
 
         <TouchableOpacity style={styles.analyzeBtn} onPress={analyze} disabled={loading}>
           {loading ? (
-            <ActivityIndicator color="#FFFFFF" />
+            <ActivityIndicator color={COLORS.primaryText} />
           ) : (
             <Text style={styles.analyzeText}>Analiz Et</Text>
           )}
@@ -683,7 +704,10 @@ export default function ScannerScreen({ navigation }) {
           </View>
 
           <View style={styles.trapCard}>
-            <Text style={styles.trapTitle}>🎯 Pazarlama Tuzağı Analizi</Text>
+            <View style={styles.trapHeader}>
+              <Ionicons name="flask-outline" size={18} color={COLORS.primary} />
+              <Text style={styles.trapTitle}>Formülasyon Mantığı</Text>
+            </View>
             <Text style={styles.trapText}>{result.marketingTrap}</Text>
           </View>
 
@@ -870,41 +894,41 @@ export default function ScannerScreen({ navigation }) {
           </View>
         </KeyboardAvoidingView>
       </Modal>
-    </ScrollView>
+      </ScrollView>
+    </LinearGradient>
   );
 }
 
-const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: COLORS.background },
-  selectRow: { flexDirection: 'row', marginBottom: 16 },
+const createStyles = (COLORS) => StyleSheet.create({
+  container: { flex: 1, backgroundColor: 'transparent' },
+  selectRow: { flexDirection: 'row', gap: 8, marginBottom: 14 },
   selectBtn: {
     flex: 1,
     alignItems: 'center',
-    paddingVertical: 12,
-    marginHorizontal: 4,
+    justifyContent: 'center',
+    paddingVertical: 13,
+    paddingHorizontal: 6,
     backgroundColor: COLORS.surface,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: COLORS.border,
+    borderRadius: 18,
+    ...softCardShadow(COLORS),
   },
-  selectBtnOn: { borderColor: COLORS.primary, backgroundColor: COLORS.primaryLight },
+  selectBtnOn: { borderWidth: 1.5, borderColor: COLORS.primary, backgroundColor: COLORS.primarySoft },
   selectBtnDisabled: { opacity: 0.5 },
-  selectText: { fontSize: 12, fontWeight: '600', color: COLORS.text, marginTop: 4 },
+  selectText: { fontSize: 12, fontFamily: FONT.semibold, color: COLORS.text, marginTop: 5 },
   card: {
     backgroundColor: COLORS.surface,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    padding: 16,
+    borderRadius: 22,
+    padding: 18,
+    ...softCardShadow(COLORS),
   },
-  cardTitle: { fontSize: 16, fontWeight: '700', color: COLORS.text, marginBottom: 10 },
+  cardTitle: { fontSize: 16, fontFamily: FONT.bold, color: COLORS.text, marginBottom: 10 },
   textArea: {
-    minHeight: 120,
+    fontFamily: FONT.regular, minHeight: 120,
     textAlignVertical: 'top',
-    backgroundColor: COLORS.background,
+    backgroundColor: COLORS.surfaceSoft,
     borderWidth: 1,
     borderColor: COLORS.border,
-    borderRadius: 12,
+    borderRadius: 16,
     padding: 12,
     fontSize: 14,
     color: COLORS.text,
@@ -913,23 +937,23 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-start',
     marginTop: 10,
     paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 12,
-    backgroundColor: COLORS.primaryLight,
+    paddingVertical: 7,
+    borderRadius: 999,
+    backgroundColor: COLORS.primarySoft,
   },
-  sampleText: { color: COLORS.primary, fontWeight: '600', fontSize: 13 },
-  preview: { width: '100%', height: 200, borderRadius: 12, backgroundColor: COLORS.background },
-  hint: { marginTop: 10, fontSize: 12, color: COLORS.textSecondary, lineHeight: 18 },
+  sampleText: { color: COLORS.text, fontFamily: FONT.semibold, fontSize: 12.5 },
+  preview: { width: '100%', height: 200, borderRadius: 14, backgroundColor: COLORS.background },
+  hint: { fontFamily: FONT.regular, marginTop: 10, fontSize: 12, color: COLORS.textSecondary, lineHeight: 18 },
   analyzeBtn: {
     marginTop: 16,
     backgroundColor: COLORS.primary,
-    paddingVertical: 14,
-    borderRadius: 14,
+    paddingVertical: 13,
+    borderRadius: 999,
     alignItems: 'center',
   },
-  analyzeText: { color: '#FFFFFF', fontSize: 16, fontWeight: '700' },
+  analyzeText: { color: COLORS.primaryText, fontSize: 15, fontFamily: FONT.semibold },
   loadingHint: {
-    marginTop: 10,
+    fontFamily: FONT.regular, marginTop: 10,
     textAlign: 'center',
     fontSize: 12,
     color: COLORS.textSecondary,
@@ -947,66 +971,66 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.border,
     paddingHorizontal: 10,
     paddingVertical: 4,
-    borderRadius: 10,
+    borderRadius: 999,
   },
-  offlineText: { marginLeft: 4, fontSize: 11, fontWeight: '600', color: COLORS.textSecondary },
+  offlineText: { marginLeft: 4, fontSize: 11, fontFamily: FONT.semibold, color: COLORS.textSecondary },
   historyBackBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: COLORS.primaryLight,
     paddingHorizontal: 10,
     paddingVertical: 5,
-    borderRadius: 10,
+    borderRadius: 999,
   },
-  historyBackText: { marginLeft: 4, fontSize: 12, fontWeight: '700', color: COLORS.primary },
+  historyBackText: { marginLeft: 4, fontSize: 12, fontFamily: FONT.bold, color: COLORS.primary },
   titleEditRow: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: COLORS.surface,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: COLORS.border,
+    borderRadius: 16,
     paddingHorizontal: 12,
     marginBottom: 12,
+    ...softCardShadow(COLORS),
   },
-  titleInput: {
+  titleInput: { backgroundColor: COLORS.surfaceSoft,
     flex: 1,
     paddingVertical: 10,
     marginLeft: 8,
     fontSize: 14,
-    fontWeight: '600',
+    fontFamily: FONT.semibold,
     color: COLORS.text,
   },
-  statusCard: { borderRadius: 16, padding: 16 },
+  statusCard: { borderRadius: 22, padding: 18 },
   statusHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 8 },
-  statusTitle: { marginLeft: 8, fontSize: 18, fontWeight: '800' },
-  summary: { fontSize: 14, color: COLORS.text, lineHeight: 20 },
+  statusTitle: { marginLeft: 8, fontSize: 18, fontFamily: FONT.bold },
+  summary: { fontFamily: FONT.regular, fontSize: 14, color: COLORS.text, lineHeight: 20 },
   compatCard: {
     marginTop: 12,
     backgroundColor: COLORS.surface,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    padding: 14,
+    borderRadius: 22,
+    padding: 18,
+    ...softCardShadow(COLORS),
   },
   compatCardWarn: {
     backgroundColor: COLORS.warningLight,
+    borderWidth: 1,
     borderColor: COLORS.warning,
   },
   compatCardSafe: {
     backgroundColor: COLORS.primaryLight,
+    borderWidth: 1,
     borderColor: COLORS.primary,
   },
   compatWarnText: {
     fontSize: 13,
-    fontWeight: '600',
+    fontFamily: FONT.semibold,
     color: COLORS.text,
     lineHeight: 19,
     marginBottom: 4,
   },
   compatSafeText: {
     fontSize: 13,
-    fontWeight: '700',
+    fontFamily: FONT.bold,
     color: COLORS.primary,
     marginBottom: 12,
     lineHeight: 19,
@@ -1017,7 +1041,7 @@ const styles = StyleSheet.create({
     borderColor: COLORS.primary,
     paddingVertical: 11,
     paddingHorizontal: 14,
-    borderRadius: 12,
+    borderRadius: 999,
     alignItems: 'center',
     marginBottom: 8,
   },
@@ -1025,88 +1049,84 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.primaryLight,
     borderColor: COLORS.primary,
   },
-  addProdText: { color: COLORS.primary, fontSize: 14, fontWeight: '700' },
+  addProdText: { color: COLORS.primary, fontSize: 14, fontFamily: FONT.bold },
   addProdTextDone: { color: COLORS.primary },
   aiBridgeBtn: {
     backgroundColor: COLORS.primary,
     paddingVertical: 11,
     paddingHorizontal: 14,
-    borderRadius: 12,
+    borderRadius: 999,
     alignItems: 'center',
   },
-  aiBridgeText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
+  aiBridgeText: { color: COLORS.primaryText, fontSize: 14, fontFamily: FONT.bold },
   trapCard: {
     marginTop: 12,
-    backgroundColor: COLORS.warningLight,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: COLORS.warning,
-    padding: 16,
+    backgroundColor: COLORS.surface,
+    borderRadius: 22,
+    padding: 18,
+    ...softCardShadow(COLORS),
   },
-  trapTitle: { fontSize: 15, fontWeight: '800', color: COLORS.text, marginBottom: 6 },
-  trapText: { fontSize: 13, color: COLORS.text, lineHeight: 19 },
-  sectionTitle: { fontSize: 16, fontWeight: '700', color: COLORS.text, marginTop: 20, marginBottom: 10 },
+  trapHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 6 },
+  trapTitle: { marginLeft: 7, fontSize: 15, fontFamily: FONT.bold, color: COLORS.text },
+  trapText: { fontFamily: FONT.regular, fontSize: 13.5, color: COLORS.text, lineHeight: 20 },
+  sectionTitle: { fontSize: 16, fontFamily: FONT.bold, color: COLORS.text, marginTop: 20, marginBottom: 10 },
   filterRow: { flexDirection: 'row', flexWrap: 'wrap', marginBottom: 12 },
   filterChip: {
     paddingHorizontal: 12,
     paddingVertical: 7,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: COLORS.border,
+    borderRadius: 999,
     backgroundColor: COLORS.surface,
     marginRight: 8,
     marginBottom: 8,
+    ...softCardShadow(COLORS),
   },
   filterChipOn: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
-  filterChipText: { fontSize: 12, fontWeight: '600', color: COLORS.textSecondary },
-  filterChipTextOn: { color: '#FFFFFF', fontWeight: '700' },
+  filterChipText: { fontSize: 12, fontFamily: FONT.semibold, color: COLORS.textSecondary },
+  filterChipTextOn: { color: COLORS.primaryText, fontFamily: FONT.bold },
   emptyFilterBox: {
     backgroundColor: COLORS.surface,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: COLORS.border,
+    borderRadius: 22,
     padding: 20,
     alignItems: 'center',
+    ...softCardShadow(COLORS),
   },
-  emptyFilterText: { fontSize: 13, color: COLORS.textSecondary, textAlign: 'center' },
+  emptyFilterText: { fontFamily: FONT.regular, fontSize: 13, color: COLORS.textSecondary, textAlign: 'center' },
   itemCard: {
     backgroundColor: COLORS.surface,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    padding: 14,
+    borderRadius: 22,
+    padding: 18,
     marginBottom: 10,
+    ...softCardShadow(COLORS),
   },
-  itemName: { fontSize: 15, fontWeight: '700', color: COLORS.text },
-  itemRole: { fontSize: 12, color: COLORS.textSecondary, marginTop: 2 },
+  itemName: { fontSize: 15, fontFamily: FONT.bold, color: COLORS.text },
+  itemRole: { fontFamily: FONT.regular, fontSize: 12, color: COLORS.textSecondary, marginTop: 2 },
   badgeRow: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 8 },
-  badge: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 10, marginRight: 6, marginBottom: 4 },
-  badgeText: { fontSize: 11, fontWeight: '700' },
-  itemWarning: { marginTop: 6, fontSize: 12, color: COLORS.danger, lineHeight: 17 },
-  itemBenefit: { marginTop: 6, fontSize: 12, color: COLORS.primary, fontWeight: '500', lineHeight: 17 },
+  badge: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, marginRight: 6, marginBottom: 4 },
+  badgeText: { fontSize: 11, fontFamily: FONT.bold },
+  itemWarning: { fontFamily: FONT.regular, marginTop: 6, fontSize: 12, color: COLORS.danger, lineHeight: 17 },
+  itemBenefit: { marginTop: 6, fontSize: 12, color: COLORS.primary, fontFamily: FONT.medium, lineHeight: 17 },
   historyHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     marginBottom: 10,
   },
-  historyHeader: { fontSize: 16, fontWeight: '700', color: COLORS.text },
-  historyClearText: { fontSize: 13, fontWeight: '700', color: COLORS.danger },
+  historyHeader: { fontSize: 16, fontFamily: FONT.bold, color: COLORS.text },
+  historyClearText: { fontSize: 13, fontFamily: FONT.bold, color: COLORS.danger },
   historyRow: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: COLORS.surface,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: COLORS.border,
+    borderRadius: 18,
     padding: 14,
     marginBottom: 10,
+    ...softCardShadow(COLORS),
   },
-  historyTitle: { fontSize: 15, fontWeight: '700', color: COLORS.text },
+  historyTitle: { fontSize: 15, fontFamily: FONT.bold, color: COLORS.text },
   historyMetaRow: { flexDirection: 'row', alignItems: 'center', marginTop: 6, flexWrap: 'wrap' },
-  historyStatusPill: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 8, marginRight: 8 },
-  historyStatusText: { fontSize: 11, fontWeight: '700' },
-  historyMeta: { fontSize: 12, color: COLORS.textSecondary },
+  historyStatusPill: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, marginRight: 8 },
+  historyStatusText: { fontSize: 11, fontFamily: FONT.bold },
+  historyMeta: { fontFamily: FONT.regular, fontSize: 12, color: COLORS.textSecondary },
   modalOverlay: { flex: 1, backgroundColor: 'rgba(15,23,42,0.5)', justifyContent: 'flex-end' },
   modalSheet: {
     backgroundColor: COLORS.surface,
@@ -1115,13 +1135,13 @@ const styles = StyleSheet.create({
     padding: 20,
     maxHeight: '90%',
   },
-  modalTitle: { fontSize: 19, fontWeight: '700', color: COLORS.text, marginBottom: 4 },
-  modalLabel: { fontSize: 13, fontWeight: '600', color: COLORS.text, marginTop: 12, marginBottom: 8 },
+  modalTitle: { fontSize: 19, fontFamily: FONT.bold, color: COLORS.text, marginBottom: 4 },
+  modalLabel: { fontSize: 13, fontFamily: FONT.semibold, color: COLORS.text, marginTop: 12, marginBottom: 8 },
   modalInput: {
-    backgroundColor: COLORS.background,
+    fontFamily: FONT.regular, backgroundColor: COLORS.surfaceSoft,
     borderWidth: 1,
     borderColor: COLORS.border,
-    borderRadius: 12,
+    borderRadius: 16,
     padding: 12,
     fontSize: 14,
     color: COLORS.text,
@@ -1131,7 +1151,7 @@ const styles = StyleSheet.create({
   modalChip: {
     paddingHorizontal: 12,
     paddingVertical: 8,
-    borderRadius: 16,
+    borderRadius: 999,
     borderWidth: 1,
     borderColor: COLORS.border,
     backgroundColor: COLORS.background,
@@ -1139,26 +1159,26 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   modalChipOn: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
-  modalChipText: { fontSize: 13, color: COLORS.text },
-  modalChipTextOn: { color: '#FFFFFF', fontWeight: '600' },
-  modalError: { marginTop: 10, fontSize: 13, color: COLORS.danger },
+  modalChipText: { fontFamily: FONT.regular, fontSize: 13, color: COLORS.text },
+  modalChipTextOn: { color: COLORS.primaryText, fontFamily: FONT.semibold },
+  modalError: { fontFamily: FONT.regular, marginTop: 10, fontSize: 13, color: COLORS.danger },
   modalInfoBadge: {
     marginTop: 12,
     backgroundColor: COLORS.primaryLight,
-    borderRadius: 10,
+    borderRadius: 999,
     paddingHorizontal: 12,
     paddingVertical: 8,
   },
-  modalInfoText: { fontSize: 12, fontWeight: '600', color: COLORS.primary, lineHeight: 17 },
+  modalInfoText: { fontSize: 12, fontFamily: FONT.semibold, color: COLORS.primary, lineHeight: 17 },
   modalActions: { flexDirection: 'row', marginTop: 12 },
-  modalBtn: { flex: 1, paddingVertical: 13, borderRadius: 14, alignItems: 'center' },
+  modalBtn: { flex: 1, paddingVertical: 13, borderRadius: 999, alignItems: 'center' },
   modalBtnGhost: {
     backgroundColor: COLORS.background,
     borderWidth: 1,
     borderColor: COLORS.border,
     marginRight: 8,
   },
-  modalBtnGhostText: { color: COLORS.textSecondary, fontWeight: '600' },
+  modalBtnGhostText: { color: COLORS.textSecondary, fontFamily: FONT.semibold },
   modalBtnPrimary: { backgroundColor: COLORS.primary, marginLeft: 8 },
-  modalBtnPrimaryText: { color: '#FFFFFF', fontWeight: '700' },
+  modalBtnPrimaryText: { color: COLORS.primaryText, fontFamily: FONT.bold },
 });

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -9,7 +9,9 @@ import {
   StyleSheet,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { COLORS } from '../theme';
+import { LinearGradient } from 'expo-linear-gradient';
+import { FONT, softCardShadow } from '../theme';
+import { useThemedStyles } from '../context/ThemeContext';
 import {
   getRoutines,
   saveRoutines,
@@ -35,6 +37,8 @@ import {
   subscribeToGroupTaps,
 } from '../services/notificationService';
 import {
+  DAY_FULL_NAMES,
+  DAY_LABELS,
   GROUP_IDS,
   GROUP_META,
   findConflicts,
@@ -51,7 +55,6 @@ import {
 } from '../utils/routineUtils';
 import RoutineCard from '../components/RoutineCard';
 import AddRoutineModal from '../components/AddRoutineModal';
-import WeekStrip from '../components/WeekStrip';
 import GroupEditModal from '../components/GroupEditModal';
 import RoutineRunnerModal from '../components/RoutineRunnerModal';
 import PauseModal from '../components/PauseModal';
@@ -67,7 +70,111 @@ const enqueue = (task) => {
   return run;
 };
 
-/** Sabah / Akşam rutini özet kartı (tamamlandığında buton "✓ Tamamlandı • Tekrarla" olur). */
+const WEEK_SECTIONS = [
+  { groupId: 'morning', title: GROUP_META.morning.label },
+  { groupId: 'evening', title: GROUP_META.evening.label },
+  { groupId: null, title: 'Hatırlatıcılar' },
+];
+
+/** Kutusuz, doğrudan ekran gradyanı üstünde duran 7 günlük takvim şeridi. */
+function FramelessWeekStrip({ logs }) {
+  const { styles } = useThemedStyles(createStyles);
+  const [selectedKey, setSelectedKey] = useState(null);
+
+  const days = Array.from({ length: 7 }, (_, i) => {
+    const d = new Date();
+    d.setDate(d.getDate() - (6 - i));
+    return {
+      key: toDateKey(d),
+      dayIndex: getTodayIndex(d),
+      date: d.getDate(),
+      isToday: i === 6,
+    };
+  });
+
+  const selected = days.find((d) => d.key === selectedKey);
+  const entries = selected ? logs[selected.key] || [] : [];
+
+  return (
+    <View style={styles.weekWrap}>
+      <View style={styles.weekStrip}>
+        {days.map((d) => {
+          const hasDone = (logs[d.key] || []).some((e) => e.status === 'done');
+          const isSelected = d.key === selectedKey;
+          return (
+            <TouchableOpacity
+              key={d.key}
+              activeOpacity={0.75}
+              style={styles.weekCell}
+              onPress={() => setSelectedKey(isSelected ? null : d.key)}
+            >
+              <Text style={[styles.weekDayLabel, (d.isToday || isSelected) && styles.weekDayLabelOn]}>
+                {DAY_LABELS[d.dayIndex]}
+              </Text>
+              <View
+                style={[
+                  styles.weekDateCircle,
+                  d.isToday && styles.weekDateCircleToday,
+                  isSelected && styles.weekDateCircleSelected,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.weekDateText,
+                    d.isToday && styles.weekDateTextToday,
+                    isSelected && styles.weekDateTextSelected,
+                  ]}
+                >
+                  {d.date}
+                </Text>
+              </View>
+              <View style={[styles.weekDot, hasDone && styles.weekDotOn]} />
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+
+      {selected && (
+        <View style={styles.weekSummary}>
+          <Text style={styles.weekSummaryTitle}>
+            {DAY_FULL_NAMES[selected.dayIndex]}, {selected.date}
+            {selected.isToday ? ' (Bugün)' : ''}
+          </Text>
+          {entries.length === 0 ? (
+            <Text style={styles.weekEmpty}>Bu gün için kayıt yok.</Text>
+          ) : (
+            WEEK_SECTIONS.map((section) => {
+              const rows = entries.filter((e) => (e.groupId ?? null) === section.groupId);
+              if (rows.length === 0) return null;
+              return (
+                <View key={section.title} style={{ marginTop: 8 }}>
+                  <Text style={styles.weekSectionTitle}>{section.title}</Text>
+                  {rows.map((e) => (
+                    <View key={e.id} style={styles.weekEntryRow}>
+                      <Text
+                        style={[
+                          styles.weekMark,
+                          e.status === 'done' ? styles.weekMarkDone : styles.weekMarkSkipped,
+                        ]}
+                      >
+                        {e.status === 'done' ? '✓' : '✗'}
+                      </Text>
+                      <Text style={styles.weekEntryText}>
+                        {e.label} {e.status === 'done' ? '' : '(atlandı)'}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              );
+            })
+          )}
+        </View>
+      )}
+    </View>
+  );
+}
+
+/** Sabah / Akşam rutini özet kartı. */
 function RoutineGroupCard({
   group,
   stepCount,
@@ -77,24 +184,58 @@ function RoutineGroupCard({
   onStart,
   onEdit,
 }) {
+  const { styles, colors: COLORS } = useThemedStyles(createStyles);
   const meta = GROUP_META[group.id];
+  const isMorning = group.id === 'morning';
 
   return (
-    <View style={[styles.groupCard, !group.enabled && styles.groupCardOff]}>
+    <View style={[styles.groupCardShadow, !group.enabled && styles.groupCardOff]}>
+      <LinearGradient
+        colors={isMorning ? COLORS.morningGradient : COLORS.eveningGradient}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 1 }}
+        style={styles.groupCard}
+      >
+      <View pointerEvents="none" style={styles.groupDecorIcon}>
+        <Ionicons
+          name={isMorning ? 'sunny-outline' : 'moon-outline'}
+          size={84}
+          color={isMorning ? COLORS.warning : COLORS.accent}
+        />
+      </View>
+
       <View style={styles.groupHeader}>
-        <Ionicons name={meta.icon} size={22} color={COLORS.primary} />
+        <View
+          style={[
+            styles.groupIconBadge,
+            isMorning ? styles.groupIconMorning : styles.groupIconEvening,
+          ]}
+        >
+          <Ionicons
+            name={meta.icon}
+            size={20}
+            color={isMorning ? COLORS.warning : COLORS.accent}
+          />
+        </View>
         <Text style={styles.groupName}>{group.name}</Text>
         <Switch
           value={group.enabled}
           onValueChange={onToggle}
           trackColor={{ false: COLORS.border, true: COLORS.primary }}
-          thumbColor="#FFFFFF"
+          thumbColor={group.enabled ? COLORS.primaryText : COLORS.surface}
         />
       </View>
 
       <View style={styles.groupTimeRow}>
-        <Ionicons name="time-outline" size={16} color={COLORS.textSecondary} />
+        <Ionicons name="time-outline" size={15} color={COLORS.textSecondary} />
         <Text style={styles.groupTime}>{formatTime(group.hour, group.minute)}</Text>
+        {doneToday && (
+          <View style={styles.doneBadge}>
+            <Text style={styles.doneBadgeText} numberOfLines={1}>
+              ✓ Tamamlandı
+            </Text>
+          </View>
+        )}
         {group.repeatCount > 0 && (
           <Text style={styles.groupRepeat}>
             • Tekrar: {group.repeatCount} kez / {group.repeatInterval} dk
@@ -117,19 +258,26 @@ function RoutineGroupCard({
           onPress={onStart}
         >
           {doneToday ? (
-            <Text style={styles.groupBtnDoneText}>✓ Tamamlandı • Tekrarla</Text>
+            <Text style={styles.groupBtnDoneText} numberOfLines={1}>
+              ↻ Tekrarla
+            </Text>
           ) : (
             <>
-              <Ionicons name="play" size={14} color="#FFFFFF" />
-              <Text style={styles.groupBtnPrimaryText}>Başlat</Text>
+              <Ionicons name="play" size={14} color={COLORS.primaryText} />
+              <Text style={styles.groupBtnPrimaryText} numberOfLines={1}>
+                Başlat
+              </Text>
             </>
           )}
         </TouchableOpacity>
         <TouchableOpacity style={[styles.groupBtn, styles.groupBtnGhost]} onPress={onEdit}>
           <Ionicons name="create-outline" size={16} color={COLORS.primary} />
-          <Text style={styles.groupBtnGhostText}>Düzenle</Text>
+          <Text style={styles.groupBtnGhostText} numberOfLines={1}>
+            Düzenle
+          </Text>
         </TouchableOpacity>
       </View>
+      </LinearGradient>
     </View>
   );
 }
@@ -191,6 +339,7 @@ const mergeSync = (cur, res) => {
 };
 
 export default function RoutineScreen({ navigation }) {
+  const { styles, colors: COLORS } = useThemedStyles(createStyles);
   const [data, setData] = useState({
     routines: [],
     groups: createDefaultGroups(),
@@ -259,6 +408,23 @@ export default function RoutineScreen({ navigation }) {
       unsubTab?.();
     };
   }, [navigation]);
+
+  useLayoutEffect(() => {
+    navigation?.setOptions({
+      headerRight: () => (
+        <TouchableOpacity
+          style={styles.headerAddBtn}
+          onPress={() => setModalVisible(true)}
+          activeOpacity={0.8}
+          hitSlop={8}
+          accessibilityLabel="Yeni Rutin Ekle"
+        >
+          <Ionicons name="add" size={16} color={COLORS.primaryText} />
+          <Text style={styles.headerAddText}>Ekle</Text>
+        </TouchableOpacity>
+      ),
+    });
+  }, [navigation, styles, COLORS]);
 
   /* ------------------------ Rutin akışı (Başlat) ------------------------ */
 
@@ -481,15 +647,23 @@ export default function RoutineScreen({ navigation }) {
 
   const header = (
     <View>
-      <WeekStrip logs={logs} />
+      <FramelessWeekStrip logs={logs} />
 
       <View style={[styles.sosCard, sosActive && styles.sosCardOn]}>
-        <View style={{ flex: 1, paddingRight: 12 }}>
-          <Text style={styles.sosTitle}>SOS Bariyer Onarım Modu</Text>
-          <Text style={styles.sosDesc}>
+        <Ionicons
+          name={sosActive ? 'shield-checkmark' : 'shield-outline'}
+          size={19}
+          color={sosActive ? COLORS.danger : COLORS.accent}
+          style={styles.sosIcon}
+        />
+        <View style={{ flex: 1, paddingRight: 10 }}>
+          <Text style={styles.sosTitle} numberOfLines={1}>
+            SOS Bariyer Onarım Modu
+          </Text>
+          <Text style={styles.sosDesc} numberOfLines={1}>
             {sosActive
-              ? 'Aktif içerik hatırlatıcıları duraklatıldı. Yalnızca bariyer/temizleyici rutinleri çalışıyor.'
-              : 'Cildin tahriş olduysa aç: aktif içerik bildirimleri duraklatılır.'}
+              ? 'Aktif içerik bildirimleri duraklatıldı'
+              : 'Aktif içerik bildirimlerini duraklatır'}
           </Text>
         </View>
         <Switch
@@ -519,15 +693,23 @@ export default function RoutineScreen({ navigation }) {
       })}
 
       <TouchableOpacity
-        style={styles.aiReviewBtn}
+        activeOpacity={0.8}
         onPress={() =>
           navigation?.navigate('Cilt Asistanı', {
             autoPrompt:
               'Mevcut sabah, akşam ve bağımsız rutinlerimi aktif uyumu, sıralama ve eksikler açısından inceler misin?',
           })
         }
+        style={styles.aiReviewWrap}
       >
-        <Text style={styles.aiReviewText}>✨ Rutinimi AI'a Yorumlat</Text>
+        <LinearGradient
+          colors={COLORS.heroGradient}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 0 }}
+          style={styles.aiReviewBtn}
+        >
+          <Text style={styles.aiReviewText}>✨ Rutinimi AI'a Yorumlat</Text>
+        </LinearGradient>
       </TouchableOpacity>
 
       <Text style={styles.sectionTitle}>Bağımsız Hatırlatıcılar</Text>
@@ -535,146 +717,287 @@ export default function RoutineScreen({ navigation }) {
   );
 
   return (
-    <View style={styles.container}>
-      <FlatList
-        ref={listRef}
-        data={routines}
-        keyExtractor={(item) => item.id}
-        ListHeaderComponent={header}
-        renderItem={({ item }) => (
-          <RoutineCard
-            routine={item}
-            sosPaused={sosActive && item.location === 'standalone' && item.category === 'active'}
-            scheduledToday={item.days.includes(todayIdx)}
-            doneToday={isRoutineDoneOn(logs, todayKey, item.id)}
-            onEdit={openEdit}
-            onDelete={deleteRoutine}
-            onDone={toggleDone}
-            onSnooze={snooze}
-            onTogglePause={handleTogglePause}
-          />
-        )}
-        contentContainerStyle={{ paddingBottom: 90 }}
-        showsVerticalScrollIndicator={false}
-        ListEmptyComponent={
-          <View style={styles.empty}>
-            <Text style={styles.emptyText}>Henüz rutin eklemedin. Başlamak için aşağıdaki butonu kullan.</Text>
-          </View>
-        }
-      />
+    <LinearGradient
+      colors={COLORS.screenGradient}
+      start={{ x: 0, y: 0 }}
+      end={{ x: 1, y: 1 }}
+      style={{ flex: 1 }}
+    >
+      <View style={styles.container}>
+        <FlatList
+          ref={listRef}
+          style={{ backgroundColor: 'transparent' }}
+          data={routines}
+          keyExtractor={(item) => item.id}
+          ListHeaderComponent={header}
+          renderItem={({ item }) => (
+            <RoutineCard
+              routine={item}
+              sosPaused={sosActive && item.location === 'standalone' && item.category === 'active'}
+              scheduledToday={item.days.includes(todayIdx)}
+              doneToday={isRoutineDoneOn(logs, todayKey, item.id)}
+              onEdit={openEdit}
+              onDelete={deleteRoutine}
+              onDone={toggleDone}
+              onSnooze={snooze}
+              onTogglePause={handleTogglePause}
+            />
+          )}
+          contentContainerStyle={{ paddingBottom: 32 }}
+          showsVerticalScrollIndicator={false}
+          ListEmptyComponent={
+            <View style={styles.empty}>
+              <Text style={styles.emptyText}>
+                Henüz rutin eklemedin. Başlamak için sağ üstteki + Ekle butonunu kullan.
+              </Text>
+            </View>
+          }
+        />
 
-      <TouchableOpacity style={styles.fab} onPress={() => setModalVisible(true)}>
-        <Text style={styles.fabText}>+ Yeni Rutin Ekle</Text>
-      </TouchableOpacity>
+        <AddRoutineModal
+          visible={modalVisible}
+          routine={editingRoutine}
+          onClose={closeModal}
+          onSubmit={handleSubmit}
+        />
 
-      <AddRoutineModal
-        visible={modalVisible}
-        routine={editingRoutine}
-        onClose={closeModal}
-        onSubmit={handleSubmit}
-      />
+        <GroupEditModal
+          visible={!!editingGroup}
+          group={editingGroup}
+          routines={routines}
+          onClose={() => setEditingGroupId(null)}
+          onSave={saveGroupEdit}
+        />
 
-      <GroupEditModal
-        visible={!!editingGroup}
-        group={editingGroup}
-        routines={routines}
-        onClose={() => setEditingGroupId(null)}
-        onSave={saveGroupEdit}
-      />
+        <RoutineRunnerModal
+          visible={runner.visible}
+          group={runner.group}
+          steps={runner.steps}
+          sosSkipped={runner.sosSkipped}
+          onClose={() => setRunner((r) => ({ ...r, visible: false }))}
+          onComplete={completeRunner}
+        />
 
-      <RoutineRunnerModal
-        visible={runner.visible}
-        group={runner.group}
-        steps={runner.steps}
-        sosSkipped={runner.sosSkipped}
-        onClose={() => setRunner((r) => ({ ...r, visible: false }))}
-        onComplete={completeRunner}
-      />
-
-      <PauseModal
-        visible={!!pausingRoutine}
-        itemName={pausingRoutine?.productName}
-        onClose={() => setPausingRoutine(null)}
-        onConfirm={confirmPauseRoutine}
-      />
-    </View>
+        <PauseModal
+          visible={!!pausingRoutine}
+          itemName={pausingRoutine?.productName}
+          onClose={() => setPausingRoutine(null)}
+          onConfirm={confirmPauseRoutine}
+        />
+      </View>
+    </LinearGradient>
   );
 }
 
-const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: COLORS.background, padding: 16 },
+const createStyles = (COLORS) => StyleSheet.create({
+  container: { flex: 1, backgroundColor: 'transparent', paddingHorizontal: 16, paddingTop: 6 },
+  headerAddBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: COLORS.primary,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    marginRight: 14,
+  },
+  headerAddText: {
+    color: COLORS.primaryText,
+    fontSize: 13,
+    fontFamily: FONT.semibold,
+    marginLeft: 3,
+  },
+
+  /* Kutusuz Haftalık Takvim Şeridi */
+  weekWrap: { marginBottom: 14 },
+  weekStrip: {
+    flexDirection: 'row',
+    backgroundColor: 'transparent',
+    borderWidth: 0,
+    elevation: 0,
+    paddingVertical: 4,
+  },
+  weekCell: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 4,
+  },
+  weekDayLabel: {
+    fontFamily: FONT.medium,
+    fontSize: 11,
+    color: COLORS.textSecondary,
+    marginBottom: 6,
+  },
+  weekDayLabelOn: {
+    fontFamily: FONT.bold,
+    color: COLORS.text,
+  },
+  weekDateCircle: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  weekDateCircleToday: {
+    backgroundColor: COLORS.primary,
+  },
+  weekDateCircleSelected: {
+    backgroundColor: COLORS.accent,
+  },
+  weekDateText: {
+    fontSize: 14,
+    fontFamily: FONT.semibold,
+    color: COLORS.text,
+  },
+  weekDateTextToday: {
+    color: COLORS.primaryText,
+    fontFamily: FONT.bold,
+  },
+  weekDateTextSelected: {
+    color: COLORS.isDark ? COLORS.primaryText : '#FFFFFF',
+    fontFamily: FONT.bold,
+  },
+  weekDot: {
+    width: 5,
+    height: 5,
+    borderRadius: 2.5,
+    marginTop: 5,
+    backgroundColor: 'transparent',
+  },
+  weekDotOn: {
+    backgroundColor: COLORS.accent,
+  },
+  weekSummary: {
+    marginTop: 10,
+    backgroundColor: COLORS.surface,
+    borderRadius: 20,
+    padding: 15,
+    ...softCardShadow(COLORS),
+  },
+  weekSummaryTitle: { fontSize: 14, fontFamily: FONT.bold, color: COLORS.text },
+  weekEmpty: { fontFamily: FONT.regular, marginTop: 6, fontSize: 13, color: COLORS.textSecondary },
+  weekSectionTitle: {
+    fontSize: 12,
+    fontFamily: FONT.semibold,
+    color: COLORS.textSecondary,
+    marginBottom: 2,
+  },
+  weekEntryRow: { flexDirection: 'row', alignItems: 'center', marginTop: 2 },
+  weekMark: { width: 20, fontSize: 15, fontFamily: FONT.bold },
+  weekMarkDone: { color: COLORS.success },
+  weekMarkSkipped: { color: COLORS.danger },
+  weekEntryText: { fontFamily: FONT.regular, flex: 1, fontSize: 13, color: COLORS.text },
+
+  /* SOS Şeridi */
   sosCard: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: COLORS.surface,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    padding: 16,
-    marginBottom: 12,
+    borderRadius: 18,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    marginBottom: 14,
+    ...softCardShadow(COLORS),
   },
-  sosCardOn: { backgroundColor: COLORS.dangerLight, borderColor: COLORS.danger },
-  sosTitle: { fontSize: 16, fontWeight: '700', color: COLORS.text },
-  sosDesc: { fontSize: 13, color: COLORS.textSecondary, marginTop: 4, lineHeight: 18 },
-  groupCard: {
-    backgroundColor: COLORS.surface,
-    borderRadius: 16,
+  sosCardOn: {
+    backgroundColor: COLORS.dangerSoft,
     borderWidth: 1,
-    borderColor: COLORS.border,
-    padding: 16,
-    marginBottom: 12,
+    borderColor: COLORS.danger,
+  },
+  sosIcon: { marginRight: 10 },
+  sosTitle: { fontSize: 14, fontFamily: FONT.bold, color: COLORS.text },
+  sosDesc: { fontFamily: FONT.regular, fontSize: 12, color: COLORS.textSecondary, marginTop: 1 },
+
+  /* Sabah / Akşam Kartları */
+  groupCardShadow: {
+    borderRadius: 24,
+    marginBottom: 14,
+    backgroundColor: COLORS.surface,
+    ...softCardShadow(COLORS),
+  },
+  groupCard: {
+    borderRadius: 24,
+    padding: 18,
+    overflow: 'hidden',
+    position: 'relative',
   },
   groupCardOff: { opacity: 0.75 },
+  groupDecorIcon: {
+    position: 'absolute',
+    top: -10,
+    right: -10,
+    opacity: 0.12,
+  },
   groupHeader: { flexDirection: 'row', alignItems: 'center' },
-  groupName: { flex: 1, marginLeft: 8, fontSize: 16, fontWeight: '700', color: COLORS.text },
-  groupTimeRow: { flexDirection: 'row', alignItems: 'center', marginTop: 6, flexWrap: 'wrap' },
-  groupTime: { marginLeft: 6, fontSize: 14, fontWeight: '600', color: COLORS.text },
-  groupRepeat: { marginLeft: 8, fontSize: 12, color: COLORS.textSecondary },
-  groupOffText: { marginLeft: 8, fontSize: 12, color: COLORS.warning },
-  groupSteps: { marginTop: 8, fontSize: 13, color: COLORS.textSecondary },
-  groupActions: { flexDirection: 'row', marginTop: 12 },
+  groupIconBadge: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  groupIconMorning: { backgroundColor: COLORS.warningSoft },
+  groupIconEvening: { backgroundColor: COLORS.surface },
+  groupName: { flex: 1, marginLeft: 10, fontSize: 16, fontFamily: FONT.bold, color: COLORS.text },
+  groupTimeRow: { flexDirection: 'row', alignItems: 'center', marginTop: 8, flexWrap: 'wrap' },
+  groupTime: { marginLeft: 6, fontSize: 14, fontFamily: FONT.semibold, color: COLORS.text },
+  doneBadge: {
+    backgroundColor: COLORS.successSoft,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 999,
+    marginLeft: 8,
+  },
+  doneBadgeText: {
+    fontSize: 11,
+    fontFamily: FONT.semibold,
+    color: COLORS.success,
+  },
+  groupRepeat: { fontFamily: FONT.regular, marginLeft: 8, fontSize: 12, color: COLORS.textSecondary },
+  groupOffText: { fontFamily: FONT.regular, marginLeft: 8, fontSize: 12, color: COLORS.warning },
+  groupSteps: { fontFamily: FONT.regular, marginTop: 8, fontSize: 13, color: COLORS.textSecondary },
+  groupActions: { flexDirection: 'row', marginTop: 14 },
   groupBtn: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 10,
-    borderRadius: 12,
+    paddingVertical: 11,
+    paddingHorizontal: 10,
+    borderRadius: 999,
   },
   groupBtnPrimary: { backgroundColor: COLORS.primary, marginRight: 8 },
-  groupBtnPrimaryText: { color: '#FFFFFF', fontWeight: '700', marginLeft: 6 },
+  groupBtnPrimaryText: { color: COLORS.primaryText, fontSize: 14, fontFamily: FONT.semibold, marginLeft: 6 },
   groupBtnDone: {
-    backgroundColor: COLORS.primaryLight,
-    borderWidth: 1,
-    borderColor: COLORS.primary,
+    backgroundColor: COLORS.surface,
+    borderWidth: COLORS.isDark ? 1 : 0,
+    borderColor: COLORS.border,
     marginRight: 8,
   },
-  groupBtnDoneText: { color: COLORS.primary, fontWeight: '700', fontSize: 13 },
-  groupBtnGhost: { backgroundColor: COLORS.primaryLight, marginLeft: 8 },
-  groupBtnGhostText: { color: COLORS.primary, fontWeight: '700', marginLeft: 6 },
+  groupBtnDoneText: { color: COLORS.text, fontSize: 14, fontFamily: FONT.semibold },
+  groupBtnGhost: {
+    backgroundColor: COLORS.surface,
+    borderWidth: COLORS.isDark ? 1 : 0,
+    borderColor: COLORS.border,
+    marginLeft: 8,
+  },
+  groupBtnGhostText: { color: COLORS.text, fontSize: 14, fontFamily: FONT.semibold, marginLeft: 6 },
+  aiReviewWrap: {
+    marginBottom: 14,
+    borderRadius: 999,
+    ...softCardShadow(COLORS),
+  },
   aiReviewBtn: {
-    backgroundColor: COLORS.primaryLight,
-    borderWidth: 1,
-    borderColor: COLORS.primary,
-    borderRadius: 14,
+    borderWidth: COLORS.isDark ? 1 : 0,
+    borderColor: COLORS.border,
+    borderRadius: 999,
     paddingVertical: 12,
     paddingHorizontal: 16,
     alignItems: 'center',
-    marginBottom: 12,
+    overflow: 'hidden',
   },
-  aiReviewText: { color: COLORS.primary, fontSize: 14, fontWeight: '700' },
-  sectionTitle: { fontSize: 16, fontWeight: '700', color: COLORS.text, marginTop: 8, marginBottom: 10 },
+  aiReviewText: { color: COLORS.text, fontSize: 14, fontFamily: FONT.semibold },
+  sectionTitle: { fontSize: 16, fontFamily: FONT.bold, color: COLORS.text, marginTop: 6, marginBottom: 10 },
   empty: { padding: 24, alignItems: 'center' },
   emptyText: { color: COLORS.textSecondary, textAlign: 'center', lineHeight: 20 },
-  fab: {
-    position: 'absolute',
-    left: 16,
-    right: 16,
-    bottom: 16,
-    backgroundColor: COLORS.primary,
-    paddingVertical: 14,
-    borderRadius: 16,
-    alignItems: 'center',
-  },
-  fabText: { color: '#FFFFFF', fontSize: 16, fontWeight: '700' },
 });

@@ -1,8 +1,10 @@
 import React from 'react';
 import { Text, TouchableOpacity, StyleSheet } from 'react-native';
-import { COLORS } from '../theme';
+import { FONT } from '../theme';
+import { useThemedStyles } from '../context/ThemeContext';
 
 export default function Chip({ label, on, onPress, style, disabled }) {
+  const { styles, colors: COLORS } = useThemedStyles(createStyles);
   return (
     <TouchableOpacity
       onPress={onPress}
@@ -14,11 +16,11 @@ export default function Chip({ label, on, onPress, style, disabled }) {
   );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (COLORS) => StyleSheet.create({
   chip: {
     paddingHorizontal: 12,
     paddingVertical: 8,
-    borderRadius: 16,
+    borderRadius: 999,
     borderWidth: 1,
     borderColor: COLORS.border,
     backgroundColor: COLORS.surface,
@@ -27,6 +29,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   chipOn: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
-  text: { fontSize: 13, color: COLORS.text },
-  textOn: { color: '#FFFFFF', fontWeight: '600' },
+  text: { fontFamily: FONT.regular, fontSize: 13, color: COLORS.text },
+  textOn: { color: COLORS.primaryText, fontFamily: FONT.semibold },
 });

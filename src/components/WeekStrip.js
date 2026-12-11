@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
-import { COLORS } from '../theme';
+import { FONT } from '../theme';
+import { useThemedStyles } from '../context/ThemeContext';
 import {
   DAY_LABELS,
   DAY_FULL_NAMES,
@@ -17,6 +18,7 @@ const SECTIONS = [
 
 /** Son 7 günlük geçmiş şeridi. Güne dokununca altında yapılan/atlanan özet açılır. */
 export default function WeekStrip({ logs }) {
+  const { styles, colors: COLORS } = useThemedStyles(createStyles);
   const [selectedKey, setSelectedKey] = useState(null);
 
   const days = Array.from({ length: 7 }, (_, i) => {
@@ -90,7 +92,7 @@ export default function WeekStrip({ logs }) {
   );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (COLORS) => StyleSheet.create({
   wrap: { marginBottom: 14 },
   strip: {
     flexDirection: 'row',
@@ -103,7 +105,7 @@ const styles = StyleSheet.create({
   },
   cell: { flex: 1, alignItems: 'center', paddingVertical: 4, borderRadius: 12, marginHorizontal: 1 },
   cellSelected: { backgroundColor: COLORS.primaryLight },
-  dayLabel: { fontSize: 11, color: COLORS.textSecondary, marginBottom: 4 },
+  dayLabel: { fontFamily: FONT.regular, fontSize: 11, color: COLORS.textSecondary, marginBottom: 4 },
   dateCircle: {
     width: 28,
     height: 28,
@@ -112,8 +114,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   dateCircleToday: { backgroundColor: COLORS.primary },
-  dateText: { fontSize: 13, fontWeight: '600', color: COLORS.text },
-  dateTextToday: { color: '#FFFFFF' },
+  dateText: { fontSize: 13, fontFamily: FONT.semibold, color: COLORS.text },
+  dateTextToday: { color: COLORS.primaryText },
   dot: { width: 6, height: 6, borderRadius: 3, marginTop: 4, backgroundColor: 'transparent' },
   dotOn: { backgroundColor: COLORS.primary },
   summary: {
@@ -124,12 +126,12 @@ const styles = StyleSheet.create({
     borderColor: COLORS.border,
     padding: 14,
   },
-  summaryTitle: { fontSize: 14, fontWeight: '700', color: COLORS.text },
-  empty: { marginTop: 6, fontSize: 13, color: COLORS.textSecondary },
-  sectionTitle: { fontSize: 12, fontWeight: '600', color: COLORS.textSecondary, marginBottom: 2 },
+  summaryTitle: { fontSize: 14, fontFamily: FONT.bold, color: COLORS.text },
+  empty: { fontFamily: FONT.regular, marginTop: 6, fontSize: 13, color: COLORS.textSecondary },
+  sectionTitle: { fontSize: 12, fontFamily: FONT.semibold, color: COLORS.textSecondary, marginBottom: 2 },
   entryRow: { flexDirection: 'row', alignItems: 'center', marginTop: 2 },
-  mark: { width: 20, fontSize: 15, fontWeight: '800' },
+  mark: { width: 20, fontSize: 15, fontFamily: FONT.bold },
   markDone: { color: COLORS.primary },
   markSkipped: { color: COLORS.danger },
-  entryText: { flex: 1, fontSize: 13, color: COLORS.text },
+  entryText: { fontFamily: FONT.regular, flex: 1, fontSize: 13, color: COLORS.text },
 });

@@ -14,7 +14,8 @@ import {
   StyleSheet,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { COLORS } from '../theme';
+import { FONT } from '../theme';
+import { useThemedStyles } from '../context/ThemeContext';
 import db from '../data/ingredientsDb.json';
 import TimePicker from './TimePicker';
 import Chip from './Chip';
@@ -37,6 +38,7 @@ const emptyForm = { activeId: null, name: '', note: '', everyDay: true, days: []
 
 /** Sabah / Akşam rutini düzenleme modalı. */
 export default function GroupEditModal({ visible, group, routines, onClose, onSave }) {
+  const { styles, colors: COLORS } = useThemedStyles(createStyles);
   const [draft, setDraft] = useState(null);
   const [form, setForm] = useState(emptyForm);
   const [editingStepId, setEditingStepId] = useState(null);
@@ -137,10 +139,13 @@ export default function GroupEditModal({ visible, group, routines, onClose, onSa
       days: f.days.includes(i) ? f.days.filter((d) => d !== i) : [...f.days, i].sort(),
     }));
 
+  const formatActiveName = (a) =>
+    a?.id === 'cleanser' ? 'Yüz Temizleyici' : String(a?.name || '').replace(/^Nazik\s+/i, '').trim();
+
   const handleGenerateNote = async () => {
     if (noteLoading) return;
     const customName = form.name.trim();
-    const activeName = selectedActive?.name || '';
+    const activeName = selectedActive ? formatActiveName(selectedActive) : '';
     const itemName =
       customName && activeName && customName.toLowerCase() !== activeName.toLowerCase()
         ? `${customName} (${activeName})`
@@ -157,6 +162,11 @@ export default function GroupEditModal({ visible, group, routines, onClose, onSa
       const res = await generateUsageNote(itemName);
       if (res.isError) {
         setError(res.error || 'Kullanım notu üretilemedi.');
+      } else if (res.invalidProduct || String(res.note ?? '').includes('INVALID_PRODUCT')) {
+        Alert.alert(
+          'Geçersiz Ürün Adı',
+          'Lütfen geçerli bir cilt bakımı ürünü veya aktif içerik adı yazın.'
+        );
       } else {
         setForm((f) => ({ ...f, note: res.note }));
       }
@@ -167,8 +177,8 @@ export default function GroupEditModal({ visible, group, routines, onClose, onSa
 
   const submitStep = () => {
     const active = db.actives.find((a) => a.id === form.activeId);
-    const name = form.name.trim() || active?.name || '';
-    if (!name) return setError('Bir aktif seç ya da adım adını yaz.');
+    const name = form.name.trim() || (active ? formatActiveName(active) : '');
+    if (!name) return setError('Lütfen bir ürün adı yazın veya aktif içerik seçin.');
     if (!form.everyDay && form.days.length === 0) {
       return setError('"Her gün"ü seç ya da en az bir gün işaretle.');
     }
@@ -399,12 +409,12 @@ export default function GroupEditModal({ visible, group, routines, onClose, onSa
                 {editingStepId ? 'Adımı Düzenle' : 'Yeni Adım Ekle'}
               </Text>
 
-              <Text style={styles.label}>Aktif İçerik (isteğe bağlı)</Text>
+              <Text style={styles.label}>Aktif İçerik</Text>
               <View style={styles.wrap}>
                 {db.actives.map((a) => (
                   <Chip
                     key={a.id}
-                    label={a.name}
+                    label={formatActiveName(a)}
                     on={form.activeId === a.id}
                     onPress={() =>
                       setForm((f) => ({ ...f, activeId: f.activeId === a.id ? null : a.id }))
@@ -416,7 +426,7 @@ export default function GroupEditModal({ visible, group, routines, onClose, onSa
               <Text style={styles.label}>Ürün / Adım Adı</Text>
               <TextInput
                 style={styles.input}
-                placeholder="Ürün adı (isteğe bağlı)"
+                placeholder="ör. Yüz Temizleyici, Nemlendirici..."
                 placeholderTextColor={COLORS.textSecondary}
                 value={form.name}
                 onChangeText={(t) => setForm((f) => ({ ...f, name: t }))}
@@ -538,7 +548,7 @@ export default function GroupEditModal({ visible, group, routines, onClose, onSa
   );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (COLORS) => StyleSheet.create({
   overlay: { flex: 1, backgroundColor: 'rgba(15,23,42,0.5)', justifyContent: 'flex-end' },
   sheet: {
     backgroundColor: COLORS.background,
@@ -547,7 +557,7 @@ const styles = StyleSheet.create({
     padding: 20,
     maxHeight: '94%',
   },
-  title: { fontSize: 20, fontWeight: '700', lineHeight: 28, color: COLORS.text, marginBottom: 12 },
+  title: { fontSize: 20, fontFamily: FONT.bold, lineHeight: 28, color: COLORS.text, marginBottom: 12 },
   scrollContent: { paddingTop: 6, paddingBottom: 16 },
   switchRow: {
     flexDirection: 'row',
@@ -556,10 +566,10 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     marginBottom: 4,
   },
-  switchLabel: { fontSize: 15, fontWeight: '600', color: COLORS.text },
+  switchLabel: { fontSize: 15, fontFamily: FONT.semibold, color: COLORS.text },
   timeLabel: {
     fontSize: 14,
-    fontWeight: '600',
+    fontFamily: FONT.semibold,
     lineHeight: 20,
     color: COLORS.text,
     marginTop: 14,
@@ -568,7 +578,7 @@ const styles = StyleSheet.create({
   },
   label: {
     fontSize: 14,
-    fontWeight: '600',
+    fontFamily: FONT.semibold,
     lineHeight: 20,
     color: COLORS.text,
     marginTop: 14,
@@ -581,19 +591,19 @@ const styles = StyleSheet.create({
     marginTop: 14,
     marginBottom: 8,
   },
-  labelInline: { fontSize: 14, fontWeight: '600', lineHeight: 20, color: COLORS.text },
+  labelInline: { fontSize: 14, fontFamily: FONT.semibold, lineHeight: 20, color: COLORS.text },
   aiNoteBtn: {
     backgroundColor: COLORS.primaryLight,
     paddingHorizontal: 10,
     paddingVertical: 5,
-    borderRadius: 12,
+    borderRadius: 999,
     minWidth: 92,
     alignItems: 'center',
   },
   aiNoteBtnMuted: { opacity: 0.6 },
-  aiNoteText: { fontSize: 12, fontWeight: '700', color: COLORS.primary },
-  sectionTitle: { fontSize: 16, fontWeight: '700', color: COLORS.text, marginTop: 24, marginBottom: 6 },
-  hint: { fontSize: 13, color: COLORS.textSecondary, lineHeight: 19, marginBottom: 6 },
+  aiNoteText: { fontSize: 12, fontFamily: FONT.bold, color: COLORS.primary },
+  sectionTitle: { fontSize: 16, fontFamily: FONT.bold, color: COLORS.text, marginTop: 24, marginBottom: 6 },
+  hint: { fontFamily: FONT.regular, fontSize: 13, color: COLORS.textSecondary, lineHeight: 19, marginBottom: 6 },
   stepRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -617,7 +627,7 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
     borderRadius: 6,
   },
-  stepPausedText: { fontSize: 10, fontWeight: '700', color: COLORS.warning },
+  stepPausedText: { fontSize: 10, fontFamily: FONT.bold, color: COLORS.warning },
   stepIndex: {
     width: 24,
     height: 24,
@@ -627,12 +637,12 @@ const styles = StyleSheet.create({
     marginRight: 10,
     backgroundColor: COLORS.primaryLight,
     color: COLORS.primary,
-    fontWeight: '700',
+    fontFamily: FONT.bold,
     fontSize: 12,
     overflow: 'hidden',
   },
   stepTitleRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap' },
-  stepName: { fontSize: 14, fontWeight: '600', color: COLORS.text, flexShrink: 1 },
+  stepName: { fontSize: 14, fontFamily: FONT.semibold, color: COLORS.text, flexShrink: 1 },
   linkedTag: {
     marginLeft: 6,
     backgroundColor: COLORS.primaryLight,
@@ -640,23 +650,23 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
     borderRadius: 6,
   },
-  linkedTagText: { fontSize: 10, fontWeight: '700', color: COLORS.primary },
-  stepMeta: { fontSize: 12, color: COLORS.textSecondary, marginTop: 2 },
-  stepNote: { fontSize: 12, color: COLORS.textSecondary, marginTop: 2 },
+  linkedTagText: { fontSize: 10, fontFamily: FONT.bold, color: COLORS.primary },
+  stepMeta: { fontFamily: FONT.regular, fontSize: 12, color: COLORS.textSecondary, marginTop: 2 },
+  stepNote: { fontFamily: FONT.regular, fontSize: 12, color: COLORS.textSecondary, marginTop: 2 },
   addBox: {
     marginTop: 14,
     backgroundColor: COLORS.surface,
-    borderRadius: 16,
+    borderRadius: 22,
     borderWidth: 1,
     borderColor: COLORS.border,
-    padding: 14,
+    padding: 18,
   },
-  addTitle: { fontSize: 15, fontWeight: '700', color: COLORS.text },
+  addTitle: { fontSize: 15, fontFamily: FONT.bold, color: COLORS.text },
   input: {
-    backgroundColor: COLORS.background,
+    fontFamily: FONT.regular, backgroundColor: COLORS.surfaceSoft,
     borderWidth: 1,
     borderColor: COLORS.border,
-    borderRadius: 12,
+    borderRadius: 16,
     padding: 12,
     fontSize: 15,
     color: COLORS.text,
@@ -668,24 +678,24 @@ const styles = StyleSheet.create({
     marginTop: 10,
     backgroundColor: COLORS.primaryLight,
     paddingVertical: 12,
-    borderRadius: 12,
+    borderRadius: 999,
     alignItems: 'center',
   },
-  addBtnText: { color: COLORS.primary, fontWeight: '700' },
+  addBtnText: { color: COLORS.primary, fontFamily: FONT.bold },
   stepFormActions: { flexDirection: 'row', marginTop: 10 },
   cancelStepBtn: {
     flex: 1,
     paddingVertical: 12,
-    borderRadius: 12,
+    borderRadius: 999,
     alignItems: 'center',
     backgroundColor: COLORS.background,
     borderWidth: 1,
     borderColor: COLORS.border,
     marginRight: 8,
   },
-  cancelStepText: { color: COLORS.textSecondary, fontWeight: '600' },
+  cancelStepText: { color: COLORS.textSecondary, fontFamily: FONT.semibold },
   updateStepBtn: { flex: 1, marginTop: 0, backgroundColor: COLORS.primary },
-  updateStepText: { color: '#FFFFFF', fontWeight: '700' },
+  updateStepText: { color: COLORS.primaryText, fontFamily: FONT.bold },
   linkRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -696,11 +706,11 @@ const styles = StyleSheet.create({
     padding: 10,
     marginTop: 8,
   },
-  error: { color: COLORS.danger, marginTop: 12, fontSize: 13 },
+  error: { fontFamily: FONT.regular, color: COLORS.danger, marginTop: 12, fontSize: 13 },
   actions: { flexDirection: 'row', marginTop: 16 },
-  btn: { flex: 1, paddingVertical: 14, borderRadius: 14, alignItems: 'center' },
+  btn: { flex: 1, paddingVertical: 14, borderRadius: 999, alignItems: 'center' },
   btnGhost: { backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border, marginRight: 8 },
-  btnGhostText: { color: COLORS.textSecondary, fontWeight: '600' },
+  btnGhostText: { color: COLORS.textSecondary, fontFamily: FONT.semibold },
   btnPrimary: { backgroundColor: COLORS.primary, marginLeft: 8 },
-  btnPrimaryText: { color: '#FFFFFF', fontWeight: '700' },
+  btnPrimaryText: { color: COLORS.primaryText, fontFamily: FONT.bold },
 });

@@ -304,7 +304,10 @@ export const applyRoutineAction = async (action) => {
       const active = s.activeId ? getActiveById(s.activeId) : null;
       const days = Array.isArray(s.days) && s.days.length > 0 ? s.days : [...ALL_DAYS];
       const everyDay = s.everyDay ?? days.length === 7;
-      const name = String(s.name || active?.name || 'Adım').trim();
+      const rawStepName = String(s.name || active?.name || 'Adım').trim();
+      const name = rawStepName.replace(/\bNazik\s+(Yüz\s+)?Temizleyici/gi, (_, yuz) =>
+        yuz ? 'Yüz Temizleyici' : 'Temizleyici'
+      );
 
       // c) Mevcut aynı isimli düz adımla eşleştirip kullanım notunu koru
       const prevOwn = existingOwnSteps.find(
@@ -353,9 +356,13 @@ export const applyRoutineAction = async (action) => {
       const active = s.activeId ? getActiveById(s.activeId) : null;
       const days = Array.isArray(s.days) && s.days.length > 0 ? s.days : [...ALL_DAYS];
       const rawNote = String(s.note ?? '').trim();
+      const rawProdName = String(s.name || active?.name || 'Hatırlatıcı').trim();
+      const productName = rawProdName.replace(/\bNazik\s+(Yüz\s+)?Temizleyici/gi, (_, yuz) =>
+        yuz ? 'Yüz Temizleyici' : 'Temizleyici'
+      );
       return normalizeRoutine({
         id: `${baseNow}_${idx}`,
-        productName: String(s.name || active?.name || 'Hatırlatıcı').trim(),
+        productName,
         activeId: active?.id ?? null,
         category: active?.category ?? 'safe',
         note: isDayOnlyNote(rawNote) ? '' : rawNote,
@@ -593,6 +600,25 @@ export const saveUserAccount = async (account) => {
 /* ------------------------ Bildirim anahtarı & sıfırlama ------------------------ */
 
 const NOTIFICATIONS_ENABLED_KEY = '@skincycle_notifications_enabled_v1';
+
+const THEME_MODE_KEY = '@skincycle_theme_mode_v1';
+
+export const getThemeMode = async () => {
+  try {
+    const v = await AsyncStorage.getItem(THEME_MODE_KEY);
+    return v === 'dark' ? 'dark' : 'light';
+  } catch (e) {
+    return 'light';
+  }
+};
+
+export const saveThemeMode = async (mode) => {
+  try {
+    await AsyncStorage.setItem(THEME_MODE_KEY, mode === 'dark' ? 'dark' : 'light');
+  } catch (e) {
+    // sessizce yoksay
+  }
+};
 
 const ALL_SKINCYCLE_KEYS = [
   ROUTINES_KEY,

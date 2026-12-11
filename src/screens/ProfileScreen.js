@@ -18,8 +18,10 @@ import {
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import * as Notifications from 'expo-notifications';
+import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
-import { COLORS } from '../theme';
+import { FONT, softCardShadow } from '../theme';
+import { useThemedStyles, useTheme } from '../context/ThemeContext';
 import { analyzeIngredients } from '../services/ingredientAnalyzerService';
 import { syncAllNotifications } from '../services/notificationService';
 import {
@@ -96,6 +98,8 @@ const emptyProductForm = {
 };
 
 export default function ProfileScreen({ navigation }) {
+  const { styles, colors: COLORS } = useThemedStyles(createStyles);
+  const { isDark, setThemeMode } = useTheme();
   const [activeSection, setActiveSection] = useState(null); // null | 'account' | 'skin' | 'products' | 'settings'
 
   // Hesap bilgileri
@@ -220,13 +224,13 @@ export default function ProfileScreen({ navigation }) {
                 onPress={openAddProduct}
                 hitSlop={8}
               >
-                <Ionicons name="add" size={16} color="#FFFFFF" />
+                <Ionicons name="add" size={16} color={COLORS.primaryText} />
                 <Text style={styles.addBtnText}>Ekle</Text>
               </TouchableOpacity>
             )
           : undefined,
     });
-  }, [navigation, activeSection, openAddProduct]);
+  }, [navigation, activeSection, openAddProduct, styles, COLORS]);
 
   // Android geri tuşu alt ekrandayken ana Profil menüsüne dönsün
   useEffect(() => {
@@ -754,47 +758,47 @@ export default function ProfileScreen({ navigation }) {
 
       {/* 2. Cilt Tipim */}
       {activeSection === 'skin' && (
-        <View style={styles.card}>
+        <View style={styles.skinSection}>
           <View style={styles.sectionHeaderRow}>
-            <Text style={styles.sectionTitle}>Cilt Profili</Text>
+            <Text style={styles.skinSectionTitle}>Cilt Tipi</Text>
             {savedTag && <Text style={styles.savedTag}>✓ Kaydedildi</Text>}
           </View>
-
-          <Text style={styles.subLabel}>Cilt Tipi</Text>
           <View style={styles.wrap}>
             {SKIN_TYPES.map((type) => {
               const on = profile.skinType === type;
               return (
                 <TouchableOpacity
                   key={type}
-                  style={[styles.chip, on && styles.chipOn]}
+                  style={[styles.skinChip, on && styles.skinChipOn]}
                   onPress={() => selectSkinType(type)}
                 >
-                  <Text style={[styles.chipText, on && styles.chipTextOn]}>{type}</Text>
+                  <Text style={[styles.skinChipText, on && styles.skinChipTextOn]}>{type}</Text>
                 </TouchableOpacity>
               );
             })}
           </View>
 
-          <Text style={styles.subLabel}>Hassasiyet ve Hedefler</Text>
+          <Text style={[styles.skinSectionTitle, styles.skinBlockSpacing]}>
+            Hassasiyet ve Hedefler
+          </Text>
           <View style={styles.wrap}>
             {CONCERNS.map((concern) => {
               const on = profile.concerns.includes(concern);
               return (
                 <TouchableOpacity
                   key={concern}
-                  style={[styles.chip, on && styles.chipOn]}
+                  style={[styles.skinChip, on && styles.skinChipOn]}
                   onPress={() => toggleConcern(concern)}
                 >
-                  <Text style={[styles.chipText, on && styles.chipTextOn]}>{concern}</Text>
+                  <Text style={[styles.skinChipText, on && styles.skinChipTextOn]}>{concern}</Text>
                 </TouchableOpacity>
               );
             })}
           </View>
 
-          <Text style={styles.subLabel}>Kişisel Not</Text>
+          <Text style={[styles.skinSectionTitle, styles.skinBlockSpacing]}>Kişisel Not</Text>
           <TextInput
-            style={[styles.input, styles.noteInput]}
+            style={styles.skinNoteInput}
             placeholder="ör. Göz çevrem çabuk yanıyor, kışın kuruyor..."
             placeholderTextColor={COLORS.textSecondary}
             multiline
@@ -806,6 +810,7 @@ export default function ProfileScreen({ navigation }) {
 
           <TouchableOpacity
             style={styles.aiSkinBtn}
+            activeOpacity={0.8}
             onPress={() =>
               navigation?.navigate('Cilt Asistanı', {
                 autoPrompt:
@@ -969,6 +974,27 @@ export default function ProfileScreen({ navigation }) {
       {activeSection === 'settings' && (
         <>
           <View style={styles.card}>
+            <Text style={styles.sectionTitle}>Görünüm</Text>
+            <View style={styles.settingSwitchRow}>
+              <View style={{ flex: 1, paddingRight: 12 }}>
+                <View style={styles.settingLeft}>
+                  <Ionicons name={isDark ? 'moon-outline' : 'sunny-outline'} size={20} color={COLORS.text} />
+                  <Text style={styles.settingLabel}>Koyu Tema</Text>
+                </View>
+                <Text style={styles.settingSub}>
+                  {isDark ? 'Koyu tema aktif.' : 'Açık tema aktif.'}
+                </Text>
+              </View>
+              <Switch
+                value={isDark}
+                onValueChange={(v) => setThemeMode(v ? 'dark' : 'light')}
+                trackColor={{ false: COLORS.border, true: COLORS.primary }}
+                thumbColor={isDark ? COLORS.primaryText : COLORS.surface}
+              />
+            </View>
+          </View>
+
+          <View style={styles.card}>
             <View style={styles.settingSwitchRow}>
               <View style={{ flex: 1, paddingRight: 12 }}>
                 <View style={styles.settingLeft}>
@@ -985,7 +1011,7 @@ export default function ProfileScreen({ navigation }) {
                 value={notifEnabled}
                 onValueChange={handleToggleNotifications}
                 trackColor={{ false: COLORS.border, true: COLORS.primary }}
-                thumbColor="#FFFFFF"
+                thumbColor={notifEnabled ? COLORS.primaryText : COLORS.surface}
               />
             </View>
 
@@ -1038,8 +1064,14 @@ export default function ProfileScreen({ navigation }) {
   );
 
   return (
-    <View style={styles.container}>
-      {activeSection === null ? renderMainMenu() : renderActiveSection()}
+    <LinearGradient
+      colors={COLORS.screenGradient}
+      start={{ x: 0, y: 0 }}
+      end={{ x: 1, y: 1 }}
+      style={{ flex: 1 }}
+    >
+      <View style={styles.container}>
+        {activeSection === null ? renderMainMenu() : renderActiveSection()}
 
       {/* Ürün Ekle / Düzenle Modalı */}
       <Modal
@@ -1061,7 +1093,7 @@ export default function ProfileScreen({ navigation }) {
               <Text style={styles.subLabel}>Ürün Adı</Text>
               <TextInput
                 style={styles.input}
-                placeholder="ör. Cosrx Nazik Temizleyici Jel"
+                placeholder="ör. Cosrx Temizleyici Jel"
                 placeholderTextColor={COLORS.textSecondary}
                 value={form.name}
                 onChangeText={(t) => setForm((f) => ({ ...f, name: t }))}
@@ -1328,12 +1360,13 @@ export default function ProfileScreen({ navigation }) {
           </View>
         </KeyboardAvoidingView>
       </Modal>
-    </View>
+      </View>
+    </LinearGradient>
   );
 }
 
-const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: COLORS.background },
+const createStyles = (COLORS) => StyleSheet.create({
+  container: { flex: 1, backgroundColor: 'transparent' },
   content: { padding: 16, paddingBottom: 40 },
 
   /* Dinamik React Navigation Üst Bar Butonları */
@@ -1344,14 +1377,14 @@ const styles = StyleSheet.create({
     paddingRight: 8,
     paddingVertical: 4,
   },
-  headerBackText: { marginLeft: 4, fontSize: 15, fontWeight: '700', color: COLORS.primary },
+  headerBackText: { marginLeft: 4, fontSize: 15, fontFamily: FONT.bold, color: COLORS.primary },
   headerAddBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: COLORS.primary,
     paddingHorizontal: 11,
     paddingVertical: 6,
-    borderRadius: 10,
+    borderRadius: 999,
     marginRight: 14,
   },
 
@@ -1360,11 +1393,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: COLORS.surface,
-    borderRadius: 18,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    padding: 16,
+    borderRadius: 22,
+    padding: 18,
     marginBottom: 14,
+    ...softCardShadow(COLORS),
   },
   avatar: {
     width: 54,
@@ -1376,15 +1408,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  avatarText: { fontSize: 19, fontWeight: '800', color: COLORS.primary },
-  heroName: { fontSize: 17, fontWeight: '700', color: COLORS.text },
-  heroEmail: { fontSize: 13, color: COLORS.textSecondary, marginTop: 2 },
+  avatarText: { fontSize: 19, fontFamily: FONT.bold, color: COLORS.primary },
+  heroName: { fontSize: 17, fontFamily: FONT.bold, color: COLORS.text },
+  heroEmail: { fontFamily: FONT.regular, fontSize: 13, color: COLORS.textSecondary, marginTop: 2 },
   menuCard: {
     backgroundColor: COLORS.surface,
-    borderRadius: 18,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    overflow: 'hidden',
+    borderRadius: 22,
+    ...softCardShadow(COLORS),
   },
   menuRow: {
     flexDirection: 'row',
@@ -1404,17 +1434,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  menuTitle: { fontSize: 15, fontWeight: '700', color: COLORS.text },
-  menuSubtitle: { fontSize: 12, color: COLORS.textSecondary, marginTop: 2 },
+  menuTitle: { fontSize: 15, fontFamily: FONT.bold, color: COLORS.text },
+  menuSubtitle: { fontFamily: FONT.regular, fontSize: 12, color: COLORS.textSecondary, marginTop: 2 },
 
   /* Ortak Kart / Form */
   card: {
     backgroundColor: COLORS.surface,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    padding: 16,
+    borderRadius: 22,
+    padding: 18,
     marginBottom: 14,
+    ...softCardShadow(COLORS),
   },
   sectionHeaderRow: {
     flexDirection: 'row',
@@ -1422,63 +1451,95 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     marginBottom: 4,
   },
-  sectionTitle: { fontSize: 17, fontWeight: '700', color: COLORS.text },
-  savedTag: { fontSize: 12, fontWeight: '700', color: COLORS.primary },
-  subLabel: { fontSize: 13, fontWeight: '600', color: COLORS.text, marginTop: 12, marginBottom: 8 },
+  sectionTitle: { fontSize: 17, fontFamily: FONT.bold, color: COLORS.text },
+  savedTag: { fontSize: 12, fontFamily: FONT.semibold, color: COLORS.success },
+  skinSection: { paddingHorizontal: 2, paddingTop: 4, paddingBottom: 12 },
+  skinSectionTitle: {
+    fontSize: 14,
+    fontFamily: FONT.semibold,
+    color: COLORS.text,
+    marginBottom: 10,
+  },
+  skinBlockSpacing: { marginTop: 18 },
+  skinChip: {
+    paddingHorizontal: 13,
+    paddingVertical: 7,
+    borderRadius: 999,
+    backgroundColor: COLORS.surface,
+    marginRight: 8,
+    marginBottom: 8,
+    ...softCardShadow(COLORS),
+  },
+  skinChipOn: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
+  skinChipText: { fontFamily: FONT.medium, fontSize: 13, color: COLORS.text },
+  skinChipTextOn: { color: COLORS.primaryText, fontFamily: FONT.semibold },
+  skinNoteInput: {
+    fontFamily: FONT.regular,
+    backgroundColor: COLORS.surface,
+    borderRadius: 18,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    minHeight: 84,
+    textAlignVertical: 'top',
+    fontSize: 14,
+    color: COLORS.text,
+    ...softCardShadow(COLORS),
+  },
+  subLabel: { fontSize: 13, fontFamily: FONT.semibold, color: COLORS.text, marginTop: 12, marginBottom: 8 },
   wrap: { flexDirection: 'row', flexWrap: 'wrap' },
   chip: {
     paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 16,
+    paddingVertical: 7,
+    borderRadius: 999,
     borderWidth: 1,
     borderColor: COLORS.border,
-    backgroundColor: COLORS.background,
+    backgroundColor: COLORS.surface,
     marginRight: 8,
     marginBottom: 8,
   },
   chipOn: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
-  chipText: { fontSize: 13, color: COLORS.text },
-  chipTextOn: { color: '#FFFFFF', fontWeight: '600' },
+  chipText: { fontFamily: FONT.medium, fontSize: 13, color: COLORS.text },
+  chipTextOn: { color: COLORS.primaryText, fontFamily: FONT.semibold },
   input: {
-    backgroundColor: COLORS.background,
+    fontFamily: FONT.regular, backgroundColor: COLORS.surfaceSoft,
     borderWidth: 1,
     borderColor: COLORS.border,
-    borderRadius: 12,
+    borderRadius: 16,
     padding: 12,
     fontSize: 14,
     color: COLORS.text,
   },
   noteInput: { minHeight: 68, textAlignVertical: 'top' },
   aiSkinBtn: {
-    marginTop: 14,
-    backgroundColor: COLORS.primaryLight,
+    marginTop: 18,
+    backgroundColor: COLORS.primarySoft,
     borderWidth: 1,
-    borderColor: COLORS.primary,
-    borderRadius: 12,
-    paddingVertical: 12,
-    paddingHorizontal: 14,
+    borderColor: COLORS.border,
+    borderRadius: 999,
+    paddingVertical: 11,
+    paddingHorizontal: 16,
     alignItems: 'center',
   },
-  aiSkinBtnText: { color: COLORS.primary, fontSize: 13, fontWeight: '700', textAlign: 'center' },
+  aiSkinBtnText: { color: COLORS.text, fontSize: 13, fontFamily: FONT.semibold, textAlign: 'center' },
   primaryFullBtn: {
     marginTop: 16,
     backgroundColor: COLORS.primary,
     paddingVertical: 13,
-    borderRadius: 12,
+    borderRadius: 999,
     alignItems: 'center',
   },
-  primaryFullBtnText: { color: '#FFFFFF', fontSize: 15, fontWeight: '700' },
+  primaryFullBtnText: { color: COLORS.primaryText, fontSize: 15, fontFamily: FONT.bold },
   syncInfoCard: {
     flexDirection: 'row',
     alignItems: 'flex-start',
     backgroundColor: COLORS.primaryLight,
-    borderRadius: 14,
+    borderRadius: 22,
     borderWidth: 1,
     borderColor: COLORS.primary,
-    padding: 14,
+    padding: 18,
   },
   syncInfoText: {
-    flex: 1,
+    fontFamily: FONT.regular, flex: 1,
     marginLeft: 10,
     fontSize: 13,
     color: COLORS.text,
@@ -1486,7 +1547,7 @@ const styles = StyleSheet.create({
   },
 
   /* Ürünlerim */
-  addBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700', marginLeft: 3 },
+  addBtnText: { color: COLORS.primaryText, fontSize: 13, fontFamily: FONT.bold, marginLeft: 3 },
   tabRow: {
     flexDirection: 'row',
     backgroundColor: COLORS.background,
@@ -1497,28 +1558,28 @@ const styles = StyleSheet.create({
   tabBtn: {
     flex: 1,
     paddingVertical: 8,
-    borderRadius: 9,
+    borderRadius: 999,
     alignItems: 'center',
   },
   tabBtnOn: { backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border },
-  tabText: { fontSize: 13, fontWeight: '600', color: COLORS.textSecondary },
-  tabTextOn: { color: COLORS.primary, fontWeight: '700' },
+  tabText: { fontSize: 13, fontFamily: FONT.semibold, color: COLORS.textSecondary },
+  tabTextOn: { color: COLORS.primary, fontFamily: FONT.bold },
   catFilterScroll: { marginBottom: 12 },
   catFilterRow: { paddingRight: 4 },
   catFilterChip: {
     paddingHorizontal: 12,
     paddingVertical: 6,
-    borderRadius: 14,
+    borderRadius: 999,
     borderWidth: 1,
     borderColor: COLORS.border,
     backgroundColor: COLORS.background,
     marginRight: 8,
   },
   catFilterChipOn: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
-  catFilterText: { fontSize: 12, fontWeight: '600', color: COLORS.textSecondary },
-  catFilterTextOn: { color: '#FFFFFF', fontWeight: '700' },
+  catFilterText: { fontSize: 12, fontFamily: FONT.semibold, color: COLORS.textSecondary },
+  catFilterTextOn: { color: COLORS.primaryText, fontFamily: FONT.bold },
   emptyText: {
-    fontSize: 13,
+    fontFamily: FONT.regular, fontSize: 13,
     color: COLORS.textSecondary,
     textAlign: 'center',
     paddingVertical: 16,
@@ -1526,10 +1587,10 @@ const styles = StyleSheet.create({
   },
   productCard: {
     backgroundColor: COLORS.background,
-    borderRadius: 14,
+    borderRadius: 22,
     borderWidth: 1,
     borderColor: COLORS.border,
-    padding: 12,
+    padding: 18,
     marginBottom: 10,
   },
   productTop: { flexDirection: 'row', alignItems: 'flex-start' },
@@ -1547,9 +1608,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  productName: { fontSize: 15, fontWeight: '700', color: COLORS.text },
-  productCategory: { fontSize: 12, color: COLORS.textSecondary, marginTop: 2 },
-  productNote: { fontSize: 12, color: COLORS.textSecondary, marginTop: 4, lineHeight: 17 },
+  productName: { fontSize: 15, fontFamily: FONT.bold, color: COLORS.text },
+  productCategory: { fontFamily: FONT.regular, fontSize: 12, color: COLORS.textSecondary, marginTop: 2 },
+  productNote: { fontFamily: FONT.regular, fontSize: 12, color: COLORS.textSecondary, marginTop: 4, lineHeight: 17 },
   scanTag: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1560,9 +1621,9 @@ const styles = StyleSheet.create({
     borderColor: COLORS.primary,
     paddingHorizontal: 10,
     paddingVertical: 5,
-    borderRadius: 10,
+    borderRadius: 999,
   },
-  scanTagText: { marginLeft: 5, fontSize: 12, fontWeight: '700', color: COLORS.primary },
+  scanTagText: { marginLeft: 5, fontSize: 12, fontFamily: FONT.bold, color: COLORS.primary },
   addIngTag: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1573,9 +1634,9 @@ const styles = StyleSheet.create({
     borderColor: COLORS.primary,
     paddingHorizontal: 10,
     paddingVertical: 5,
-    borderRadius: 10,
+    borderRadius: 999,
   },
-  addIngTagText: { marginLeft: 4, fontSize: 12, fontWeight: '700', color: COLORS.primary },
+  addIngTagText: { marginLeft: 4, fontSize: 12, fontFamily: FONT.bold, color: COLORS.primary },
   productActions: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1593,9 +1654,9 @@ const styles = StyleSheet.create({
     borderColor: COLORS.primary,
     paddingHorizontal: 10,
     paddingVertical: 5,
-    borderRadius: 10,
+    borderRadius: 999,
   },
-  statusSwitchText: { marginLeft: 5, fontSize: 12, fontWeight: '700', color: COLORS.primary },
+  statusSwitchText: { marginLeft: 5, fontSize: 12, fontFamily: FONT.bold, color: COLORS.primary },
   iconActions: { flexDirection: 'row', alignItems: 'center' },
 
   /* Ayarlar */
@@ -1615,19 +1676,19 @@ const styles = StyleSheet.create({
   },
   settingLeft: { flexDirection: 'row', alignItems: 'center' },
   settingRight: { flexDirection: 'row', alignItems: 'center' },
-  settingLabel: { marginLeft: 8, fontSize: 14, fontWeight: '600', color: COLORS.text },
-  settingSub: { marginTop: 4, fontSize: 12, color: COLORS.textSecondary, lineHeight: 17 },
-  permPill: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 10 },
-  permPillText: { fontSize: 12, fontWeight: '700' },
+  settingLabel: { marginLeft: 8, fontSize: 14, fontFamily: FONT.semibold, color: COLORS.text },
+  settingSub: { fontFamily: FONT.regular, marginTop: 4, fontSize: 12, color: COLORS.textSecondary, lineHeight: 17 },
+  permPill: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999 },
+  permPillText: { fontSize: 12, fontFamily: FONT.bold },
   dangerBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: COLORS.dangerLight,
     paddingVertical: 12,
-    borderRadius: 12,
+    borderRadius: 999,
   },
-  dangerBtnText: { marginLeft: 6, fontSize: 14, fontWeight: '700', color: COLORS.danger },
+  dangerBtnText: { marginLeft: 6, fontSize: 14, fontFamily: FONT.bold, color: COLORS.danger },
 
   /* Modallar */
   modalOverlay: { flex: 1, backgroundColor: 'rgba(15,23,42,0.5)', justifyContent: 'flex-end' },
@@ -1638,8 +1699,8 @@ const styles = StyleSheet.create({
     padding: 20,
     maxHeight: '92%',
   },
-  modalTitle: { fontSize: 19, fontWeight: '700', color: COLORS.text, marginBottom: 4 },
-  ingModalProductName: { fontSize: 13, color: COLORS.textSecondary, marginBottom: 4 },
+  modalTitle: { fontSize: 19, fontFamily: FONT.bold, color: COLORS.text, marginBottom: 4 },
+  ingModalProductName: { fontFamily: FONT.regular, fontSize: 13, color: COLORS.textSecondary, marginBottom: 4 },
   photoBtnsRow: { flexDirection: 'row' },
   photoBtn: {
     flex: 1,
@@ -1647,10 +1708,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: 11,
-    borderRadius: 12,
+    borderRadius: 999,
     backgroundColor: COLORS.primaryLight,
   },
-  photoBtnText: { marginLeft: 6, fontSize: 13, fontWeight: '700', color: COLORS.primary },
+  photoBtnText: { marginLeft: 6, fontSize: 13, fontFamily: FONT.bold, color: COLORS.primary },
   photoPreviewRow: { flexDirection: 'row', alignItems: 'center' },
   photoPreview: { width: 64, height: 64, borderRadius: 12, backgroundColor: COLORS.background },
   removePhotoBtn: {
@@ -1659,22 +1720,22 @@ const styles = StyleSheet.create({
     marginLeft: 12,
     paddingHorizontal: 12,
     paddingVertical: 8,
-    borderRadius: 10,
+    borderRadius: 999,
     backgroundColor: COLORS.dangerLight,
   },
-  removePhotoText: { marginLeft: 4, fontSize: 12, fontWeight: '700', color: COLORS.danger },
-  errorText: { marginTop: 10, fontSize: 13, color: COLORS.danger },
+  removePhotoText: { marginLeft: 4, fontSize: 12, fontFamily: FONT.bold, color: COLORS.danger },
+  errorText: { fontFamily: FONT.regular, marginTop: 10, fontSize: 13, color: COLORS.danger },
   modalActions: { flexDirection: 'row', marginTop: 16 },
-  modalBtn: { flex: 1, paddingVertical: 13, borderRadius: 14, alignItems: 'center' },
+  modalBtn: { flex: 1, paddingVertical: 13, borderRadius: 999, alignItems: 'center' },
   modalBtnGhost: {
     backgroundColor: COLORS.background,
     borderWidth: 1,
     borderColor: COLORS.border,
     marginRight: 8,
   },
-  modalBtnGhostText: { color: COLORS.textSecondary, fontWeight: '600' },
+  modalBtnGhostText: { color: COLORS.textSecondary, fontFamily: FONT.semibold },
   modalBtnPrimary: { backgroundColor: COLORS.primary, marginLeft: 8 },
-  modalBtnPrimaryText: { color: '#FFFFFF', fontWeight: '700' },
+  modalBtnPrimaryText: { color: COLORS.primaryText, fontFamily: FONT.bold },
 
   /* İçerik Detay & Ekleme Modalı */
   detailOverlay: {
@@ -1683,9 +1744,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     padding: 20,
   },
-  detailCard: {
+  detailCard: { borderColor: COLORS.border, borderWidth: 1,
     backgroundColor: COLORS.surface,
-    borderRadius: 20,
+    borderRadius: 22,
     padding: 18,
   },
   detailHeader: {
@@ -1694,7 +1755,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     marginBottom: 10,
   },
-  detailTitle: { flex: 1, fontSize: 17, fontWeight: '700', color: COLORS.text, paddingRight: 8 },
+  detailTitle: { flex: 1, fontSize: 17, fontFamily: FONT.bold, color: COLORS.text, paddingRight: 8 },
   detailSummaryBox: {
     backgroundColor: COLORS.background,
     borderRadius: 12,
@@ -1704,12 +1765,12 @@ const styles = StyleSheet.create({
   },
   detailBoxLabel: {
     fontSize: 11,
-    fontWeight: '800',
+    fontFamily: FONT.bold,
     color: COLORS.textSecondary,
     marginBottom: 4,
   },
-  detailSummaryText: { fontSize: 13, color: COLORS.text, lineHeight: 19 },
-  detailIngredientsText: { fontSize: 13, color: COLORS.textSecondary, lineHeight: 20 },
+  detailSummaryText: { fontFamily: FONT.regular, fontSize: 13, color: COLORS.text, lineHeight: 19 },
+  detailIngredientsText: { fontFamily: FONT.regular, fontSize: 13, color: COLORS.textSecondary, lineHeight: 20 },
   detailActions: { flexDirection: 'row', marginTop: 16 },
   detailUpdateBtn: {
     backgroundColor: COLORS.primaryLight,
@@ -1717,7 +1778,7 @@ const styles = StyleSheet.create({
     borderColor: COLORS.primary,
     marginRight: 8,
   },
-  detailUpdateText: { color: COLORS.primary, fontWeight: '700' },
+  detailUpdateText: { color: COLORS.primary, fontFamily: FONT.bold },
   ingLoadingBox: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1727,25 +1788,25 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     backgroundColor: COLORS.primaryLight,
   },
-  ingLoadingText: { marginLeft: 8, fontSize: 12, fontWeight: '600', color: COLORS.primary },
+  ingLoadingText: { marginLeft: 8, fontSize: 12, fontFamily: FONT.semibold, color: COLORS.primary },
   ingTextArea: { minHeight: 100, textAlignVertical: 'top' },
   ingTextActions: { marginTop: 14 },
   ingPrimaryBtn: {
     backgroundColor: COLORS.primary,
     paddingVertical: 13,
-    borderRadius: 12,
+    borderRadius: 999,
     alignItems: 'center',
     marginBottom: 8,
   },
-  ingPrimaryBtnText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
+  ingPrimaryBtnText: { color: COLORS.primaryText, fontSize: 14, fontFamily: FONT.bold },
   ingSecondaryBtn: {
     backgroundColor: COLORS.surface,
     borderWidth: 1,
     borderColor: COLORS.primary,
     paddingVertical: 12,
-    borderRadius: 12,
+    borderRadius: 999,
     alignItems: 'center',
   },
-  ingSecondaryBtnText: { color: COLORS.primary, fontSize: 14, fontWeight: '700' },
+  ingSecondaryBtnText: { color: COLORS.primary, fontSize: 14, fontFamily: FONT.bold },
   btnDisabled: { opacity: 0.5 },
 });

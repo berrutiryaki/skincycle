@@ -7,7 +7,8 @@ import {
   TouchableOpacity,
   StyleSheet,
 } from 'react-native';
-import { COLORS } from '../theme';
+import { FONT } from '../theme';
+import { useThemedStyles } from '../context/ThemeContext';
 
 const ITEM_H = 40;
 const VISIBLE = 3; // Üstte 1, ortada seçili 1, altta 1
@@ -19,6 +20,7 @@ const pad2 = (n) => String(n).padStart(2, '0');
 
 /** 3 satırlı, döngüsel (sonsuz) kaydırmalı çark. */
 function Wheel({ count, value, onChange }) {
+  const { styles, colors: COLORS } = useThemedStyles(createStyles);
   const ref = useRef(null);
   const initializedRef = useRef(false);
   const isMomentumRef = useRef(false);
@@ -144,6 +146,7 @@ function Wheel({ count, value, onChange }) {
 
 /** Klavyeyle doğrudan sayı girişi. */
 function NumberInput({ value, max, onChange }) {
+  const { styles, colors: COLORS } = useThemedStyles(createStyles);
   const [text, setText] = useState(pad2(value));
   const [focused, setFocused] = useState(false);
 
@@ -186,6 +189,7 @@ function NumberInput({ value, max, onChange }) {
 
 /** Harici kütüphanesiz saat/dakika seçici: kaydır veya klavyeyle yaz. */
 export default function TimePicker({ hour, minute, onChange }) {
+  const { styles, colors: COLORS } = useThemedStyles(createStyles);
   return (
     <View style={styles.root}>
       <View style={styles.row}>
@@ -203,21 +207,21 @@ export default function TimePicker({ hour, minute, onChange }) {
   );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (COLORS) => StyleSheet.create({
   root: { paddingTop: 4 },
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
-  colon: { fontSize: 28, fontWeight: '700', color: COLORS.text, marginHorizontal: 10 },
+  colon: { fontSize: 28, fontFamily: FONT.bold, color: COLORS.text, marginHorizontal: 10 },
   input: {
     width: 80,
     paddingVertical: 8,
     textAlign: 'center',
     fontSize: 30,
-    fontWeight: '700',
+    fontFamily: FONT.bold,
     color: COLORS.text,
-    borderRadius: 12,
+    borderRadius: 16,
     borderWidth: 1,
     borderColor: COLORS.primary,
-    backgroundColor: COLORS.surface,
+    backgroundColor: COLORS.surfaceSoft,
   },
   wheel: {
     width: 80,
@@ -237,7 +241,7 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.primaryLight,
   },
   item: { height: ITEM_H, alignItems: 'center', justifyContent: 'center' },
-  itemText: { fontSize: 20, color: COLORS.textSecondary },
-  itemTextOn: { fontSize: 24, fontWeight: '700', color: COLORS.text },
-  hint: { textAlign: 'center', fontSize: 12, color: COLORS.textSecondary, marginTop: 8 },
+  itemText: { fontFamily: FONT.regular, fontSize: 20, color: COLORS.textSecondary },
+  itemTextOn: { fontSize: 24, fontFamily: FONT.bold, color: COLORS.text },
+  hint: { fontFamily: FONT.regular, textAlign: 'center', fontSize: 12, color: COLORS.textSecondary, marginTop: 8 },
 });

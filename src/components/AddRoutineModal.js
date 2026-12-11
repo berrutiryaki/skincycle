@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Modal,
   View,
@@ -8,18 +8,27 @@ import {
   ScrollView,
   KeyboardAvoidingView,
   Platform,
+  Alert,
   ActivityIndicator,
   StyleSheet,
 } from 'react-native';
-import { COLORS } from '../theme';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { FONT } from '../theme';
+import { useThemedStyles } from '../context/ThemeContext';
 import db from '../data/ingredientsDb.json';
-import TimePicker from './TimePicker';
 import Chip from './Chip';
 import RepeatSettings from './RepeatSettings';
 import { generateUsageNote } from '../services/assistantService';
 import { DAY_LABELS, LOCATION_LABELS } from '../utils/routineUtils';
 
 const LOCATIONS = ['standalone', 'morning', 'evening'];
+
+const ITEM_H = 38;
+const VISIBLE = 3;
+const PAD = ITEM_H * ((VISIBLE - 1) / 2);
+const LOOPS = 5;
+const MID = Math.floor(LOOPS / 2);
+const pad2 = (n) => String(n).padStart(2, '0');
 
 const initialState = {
   productName: '',
@@ -32,7 +41,236 @@ const initialState = {
   location: 'standalone',
 };
 
+/** 3 satırlı, döngüsel (sonsuz) saat/dakika tekerleği. */
+function TimeWheel({ count, value, onChange, styles }) {
+  const ref = useRef(null);
+  const initializedRef = useRef(false);
+  const isMomentumRef = useRef(false);
+  const dragTimerRef = useRef(null);
+  const lastEmittedRef = useRef(value);
+
+  const items = useMemo(
+    () => Array.from({ length: count * LOOPS }, (_, idx) => idx % count),
+    [count]
+  );
+
+  const middleY = (v) => (MID * count + v) * ITEM_H;
+
+  useEffect(() => {
+    if (value === lastEmittedRef.current && initializedRef.current) return;
+    lastEmittedRef.current = value;
+    ref.current?.scrollTo({ y: middleY(value), animated: false });
+  }, [value, count]);
+
+  useEffect(
+    () => () => {
+      if (dragTimerRef.current) clearTimeout(dragTimerRef.current);
+    },
+    []
+  );
+
+  const settle = (y) => {
+    const maxIdx = count * LOOPS - 1;
+    const rawIdx = Math.round(y / ITEM_H);
+    const clampedIdx = Math.max(0, Math.min(maxIdx, rawIdx));
+    const nextVal = ((clampedIdx % count) + count) % count;
+    const targetIdx = MID * count + nextVal;
+
+    if (clampedIdx !== targetIdx || Math.abs(y - clampedIdx * ITEM_H) > 0.5) {
+      ref.current?.scrollTo({ y: targetIdx * ITEM_H, animated: false });
+    }
+    if (nextVal !== value) {
+      lastEmittedRef.current = nextVal;
+      onChange(nextVal);
+    }
+  };
+
+  const handleContentSizeChange = () => {
+    if (initializedRef.current) return;
+    initializedRef.current = true;
+    ref.current?.scrollTo({ y: middleY(value), animated: false });
+  };
+
+  const handleScrollBeginDrag = () => {
+    if (dragTimerRef.current) {
+      clearTimeout(dragTimerRef.current);
+      dragTimerRef.current = null;
+    }
+  };
+
+  const handleMomentumBegin = () => {
+    isMomentumRef.current = true;
+    if (dragTimerRef.current) {
+      clearTimeout(dragTimerRef.current);
+      dragTimerRef.current = null;
+    }
+  };
+
+  const handleScrollEndDrag = (e) => {
+    const y = e.nativeEvent.contentOffset.y;
+    if (dragTimerRef.current) clearTimeout(dragTimerRef.current);
+    dragTimerRef.current = setTimeout(() => {
+      dragTimerRef.current = null;
+      if (!isMomentumRef.current) settle(y);
+    }, 80);
+  };
+
+  const handleMomentumEnd = (e) => {
+    isMomentumRef.current = false;
+    if (dragTimerRef.current) {
+      clearTimeout(dragTimerRef.current);
+      dragTimerRef.current = null;
+    }
+    settle(e.nativeEvent.contentOffset.y);
+  };
+
+  const handlePressItem = (val) => {
+    if (val === value) return;
+    lastEmittedRef.current = val;
+    ref.current?.scrollTo({ y: middleY(val), animated: false });
+    onChange(val);
+  };
+
+  return (
+    <View style={styles.wheelCol}>
+      <ScrollView
+        ref={ref}
+        showsVerticalScrollIndicator={false}
+        snapToInterval={ITEM_H}
+        decelerationRate="fast"
+        nestedScrollEnabled
+        contentOffset={{ x: 0, y: middleY(value) }}
+        contentContainerStyle={{ paddingVertical: PAD }}
+        onContentSizeChange={handleContentSizeChange}
+        onScrollBeginDrag={handleScrollBeginDrag}
+        onMomentumScrollBegin={handleMomentumBegin}
+        onScrollEndDrag={handleScrollEndDrag}
+        onMomentumScrollEnd={handleMomentumEnd}
+      >
+        {items.map((val, idx) => (
+          <TouchableOpacity
+            key={idx}
+            activeOpacity={0.7}
+            style={styles.wheelItem}
+            onPress={() => handlePressItem(val)}
+          >
+            <Text style={[styles.wheelText, val === value && styles.wheelTextOn]}>
+              {pad2(val)}
+            </Text>
+          </TouchableOpacity>
+        ))}
+      </ScrollView>
+    </View>
+  );
+}
+
+/** Sade dijital başlık (dokunup yazılabilir) + birleşik saat/dakika tekerleği. */
+function CompactTimeSelector({ hour, minute, onChange, styles, colors }) {
+  const [hText, setHText] = useState(pad2(hour));
+  const [mText, setMText] = useState(pad2(minute));
+  const [hFocus, setHFocus] = useState(false);
+  const [mFocus, setMFocus] = useState(false);
+
+  useEffect(() => {
+    if (!hFocus) setHText(pad2(hour));
+  }, [hour, hFocus]);
+
+  useEffect(() => {
+    if (!mFocus) setMText(pad2(minute));
+  }, [minute, mFocus]);
+
+  const handleHourText = (t) => {
+    const d = t.replace(/[^0-9]/g, '').slice(0, 2);
+    setHText(d);
+    if (d !== '') {
+      const n = parseInt(d, 10);
+      if (n <= 23) onChange({ hour: n, minute });
+    }
+  };
+
+  const commitHour = () => {
+    setHFocus(false);
+    const n = parseInt(hText, 10);
+    if (Number.isNaN(n)) return setHText(pad2(hour));
+    const clamped = Math.min(n, 23);
+    onChange({ hour: clamped, minute });
+    setHText(pad2(clamped));
+  };
+
+  const handleMinText = (t) => {
+    const d = t.replace(/[^0-9]/g, '').slice(0, 2);
+    setMText(d);
+    if (d !== '') {
+      const n = parseInt(d, 10);
+      if (n <= 59) onChange({ hour, minute: n });
+    }
+  };
+
+  const commitMin = () => {
+    setMFocus(false);
+    const n = parseInt(mText, 10);
+    if (Number.isNaN(n)) return setMText(pad2(minute));
+    const clamped = Math.min(n, 59);
+    onChange({ hour, minute: clamped });
+    setMText(pad2(clamped));
+  };
+
+  return (
+    <View style={styles.timeSection}>
+      <View style={styles.timeHeaderRow}>
+        <Text style={styles.labelInline}>Hatırlatma Saati</Text>
+        <View style={[styles.digitalPill, (hFocus || mFocus) && styles.digitalPillActive]}>
+          <TextInput
+            style={styles.digitalInput}
+            value={hText}
+            keyboardType="number-pad"
+            maxLength={2}
+            selectTextOnFocus
+            placeholderTextColor={colors.textSecondary}
+            onFocus={() => setHFocus(true)}
+            onChangeText={handleHourText}
+            onBlur={commitHour}
+            onEndEditing={commitHour}
+          />
+          <Text style={styles.digitalColon}>:</Text>
+          <TextInput
+            style={styles.digitalInput}
+            value={mText}
+            keyboardType="number-pad"
+            maxLength={2}
+            selectTextOnFocus
+            placeholderTextColor={colors.textSecondary}
+            onFocus={() => setMFocus(true)}
+            onChangeText={handleMinText}
+            onBlur={commitMin}
+            onEndEditing={commitMin}
+          />
+        </View>
+      </View>
+
+      <View style={styles.wheelCard}>
+        <View pointerEvents="none" style={styles.wheelHighlight} />
+        <TimeWheel
+          count={24}
+          value={hour}
+          onChange={(h) => onChange({ hour: h, minute })}
+          styles={styles}
+        />
+        <Text style={styles.wheelColon}>:</Text>
+        <TimeWheel
+          count={60}
+          value={minute}
+          onChange={(m) => onChange({ hour, minute: m })}
+          styles={styles}
+        />
+      </View>
+    </View>
+  );
+}
+
 export default function AddRoutineModal({ visible, routine, onClose, onSubmit }) {
+  const { styles, colors: COLORS } = useThemedStyles(createStyles);
+  const insets = useSafeAreaInsets();
   const [form, setForm] = useState(initialState);
   const [noteLoading, setNoteLoading] = useState(false);
   const [error, setError] = useState('');
@@ -70,13 +308,16 @@ export default function AddRoutineModal({ visible, routine, onClose, onSubmit })
       days: f.days.includes(i) ? f.days.filter((d) => d !== i) : [...f.days, i].sort(),
     }));
 
+  const formatActiveName = (a) =>
+    a?.id === 'cleanser' ? 'Yüz Temizleyici' : String(a?.name || '').replace(/^Nazik\s+/i, '').trim();
+
   const selectedActive = db.actives.find((a) => a.id === form.activeId);
   const hasNoteTarget = !!(form.productName.trim() || selectedActive);
 
   const handleGenerateNote = async () => {
     if (noteLoading) return;
     const customName = form.productName.trim();
-    const activeName = selectedActive?.name || '';
+    const activeName = selectedActive ? formatActiveName(selectedActive) : '';
     const itemName =
       customName && activeName && customName.toLowerCase() !== activeName.toLowerCase()
         ? `${customName} (${activeName})`
@@ -93,6 +334,11 @@ export default function AddRoutineModal({ visible, routine, onClose, onSubmit })
       const res = await generateUsageNote(itemName);
       if (res.isError) {
         setError(res.error || 'Kullanım notu üretilemedi.');
+      } else if (res.invalidProduct || String(res.note ?? '').includes('INVALID_PRODUCT')) {
+        Alert.alert(
+          'Geçersiz Ürün Adı',
+          'Lütfen geçerli bir cilt bakımı ürünü veya aktif içerik adı yazın.'
+        );
       } else {
         setForm((f) => ({ ...f, note: res.note }));
       }
@@ -102,14 +348,17 @@ export default function AddRoutineModal({ visible, routine, onClose, onSubmit })
   };
 
   const submit = () => {
-    if (!selectedActive) return setError('Lütfen bir içerik kategorisi seç.');
+    const cleanName = form.productName.trim();
+    if (!selectedActive && !cleanName) {
+      return setError('Lütfen bir ürün adı yazın veya aktif içerik seçin.');
+    }
     if (form.days.length === 0) return setError('En az bir gün seçmelisin.');
     setError('');
     onSubmit({
       // Ürün adı boşsa seçilen aktifin adı kullanılır
-      productName: form.productName.trim() || selectedActive.name,
-      activeId: selectedActive.id,
-      category: selectedActive.category,
+      productName: cleanName || formatActiveName(selectedActive),
+      activeId: selectedActive?.id ?? null,
+      category: selectedActive?.category ?? 'safe',
       note: form.note.trim(),
       days: form.days,
       hour: form.time.hour,
@@ -123,30 +372,43 @@ export default function AddRoutineModal({ visible, routine, onClose, onSubmit })
   const standalone = form.location === 'standalone';
 
   return (
-    <Modal visible={visible} animationType="slide" transparent onRequestClose={close}>
+    <Modal
+      visible={visible}
+      animationType="slide"
+      transparent
+      statusBarTranslucent
+      navigationBarTranslucent
+      onRequestClose={close}
+    >
       <KeyboardAvoidingView
         style={styles.overlay}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        <View style={styles.sheet}>
+        <View style={[styles.sheet, { paddingBottom: Math.max(24, insets.bottom + 16) }]}>
           <Text style={styles.title}>{isEdit ? 'Hatırlatıcıyı Düzenle' : 'Yeni Rutin Ekle'}</Text>
-          <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-            <Text style={styles.label}>Aktif İçerik Kategorisi</Text>
+          <ScrollView
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+            contentContainerStyle={{ paddingBottom: 8 }}
+          >
+            <Text style={styles.label}>Aktif İçerik</Text>
             <View style={styles.wrap}>
               {db.actives.map((a) => (
                 <Chip
                   key={a.id}
-                  label={a.name}
+                  label={formatActiveName(a)}
                   on={form.activeId === a.id}
-                  onPress={() => setForm((f) => ({ ...f, activeId: a.id }))}
+                  onPress={() =>
+                    setForm((f) => ({ ...f, activeId: f.activeId === a.id ? null : a.id }))
+                  }
                 />
               ))}
             </View>
 
-            <Text style={styles.label}>Ürün Adı (isteğe bağlı)</Text>
+            <Text style={styles.label}>Ürün / Adım Adı</Text>
             <TextInput
               style={styles.input}
-              placeholder="Ürün adı (isteğe bağlı)"
+              placeholder="ör. Yüz Temizleyici, Nemlendirici..."
               placeholderTextColor={COLORS.textSecondary}
               value={form.productName}
               onChangeText={(t) => setForm((f) => ({ ...f, productName: t }))}
@@ -176,16 +438,25 @@ export default function AddRoutineModal({ visible, routine, onClose, onSubmit })
             />
 
             <Text style={styles.label}>Haftanın Günleri</Text>
-            <View style={styles.wrap}>
-              {DAY_LABELS.map((d, i) => (
-                <Chip
-                  key={d}
-                  label={d}
-                  on={form.days.includes(i)}
-                  onPress={() => toggleDay(i)}
-                  style={styles.dayChip}
-                />
-              ))}
+            <View style={styles.daysRow}>
+              {DAY_LABELS.map((d, i) => {
+                const on = form.days.includes(i);
+                return (
+                  <TouchableOpacity
+                    key={d}
+                    activeOpacity={0.75}
+                    onPress={() => toggleDay(i)}
+                    style={[styles.dayCircle, on && styles.dayCircleOn]}
+                  >
+                    <Text
+                      style={[styles.dayCircleText, on && styles.dayCircleTextOn]}
+                      numberOfLines={1}
+                    >
+                      {d}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
             </View>
 
             <Text style={styles.label}>Konum</Text>
@@ -202,11 +473,12 @@ export default function AddRoutineModal({ visible, routine, onClose, onSubmit })
 
             {standalone ? (
               <>
-                <Text style={styles.label}>Hatırlatma Saati</Text>
-                <TimePicker
+                <CompactTimeSelector
                   hour={form.time.hour}
                   minute={form.time.minute}
                   onChange={(time) => setForm((f) => ({ ...f, time }))}
+                  styles={styles}
+                  colors={COLORS}
                 />
                 <RepeatSettings
                   count={form.repeatCount}
@@ -240,53 +512,181 @@ export default function AddRoutineModal({ visible, routine, onClose, onSubmit })
   );
 }
 
-const styles = StyleSheet.create({
-  overlay: { flex: 1, backgroundColor: 'rgba(15,23,42,0.5)', justifyContent: 'flex-end' },
-  sheet: {
-    backgroundColor: COLORS.background,
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    padding: 20,
-    maxHeight: '92%',
-  },
-  title: { fontSize: 20, fontWeight: '700', color: COLORS.text, marginBottom: 8 },
-  label: { fontSize: 14, fontWeight: '600', color: COLORS.text, marginTop: 14, marginBottom: 8 },
-  labelRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginTop: 14,
-    marginBottom: 8,
-  },
-  labelInline: { fontSize: 14, fontWeight: '600', color: COLORS.text },
-  aiNoteBtn: {
-    backgroundColor: COLORS.primaryLight,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 12,
-    minWidth: 92,
-    alignItems: 'center',
-  },
-  aiNoteBtnMuted: { opacity: 0.6 },
-  aiNoteText: { fontSize: 12, fontWeight: '700', color: COLORS.primary },
-  input: {
-    backgroundColor: COLORS.surface,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: 12,
-    padding: 12,
-    fontSize: 15,
-    color: COLORS.text,
-  },
-  noteInput: { minHeight: 70, textAlignVertical: 'top' },
-  wrap: { flexDirection: 'row', flexWrap: 'wrap' },
-  dayChip: { width: 44, paddingHorizontal: 0, marginRight: 6 },
-  info: { marginTop: 14, fontSize: 13, color: COLORS.textSecondary, lineHeight: 19 },
-  error: { color: COLORS.danger, marginTop: 12, fontSize: 13 },
-  actions: { flexDirection: 'row', marginTop: 16 },
-  btn: { flex: 1, paddingVertical: 14, borderRadius: 14, alignItems: 'center' },
-  btnGhost: { backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border, marginRight: 8 },
-  btnGhostText: { color: COLORS.textSecondary, fontWeight: '600' },
-  btnPrimary: { backgroundColor: COLORS.primary, marginLeft: 8 },
-  btnPrimaryText: { color: '#FFFFFF', fontWeight: '700' },
-});
+const createStyles = (COLORS) =>
+  StyleSheet.create({
+    overlay: { flex: 1, backgroundColor: 'rgba(15,23,42,0.55)', justifyContent: 'flex-end' },
+    sheet: {
+      backgroundColor: COLORS.background,
+      borderTopLeftRadius: 24,
+      borderTopRightRadius: 24,
+      paddingTop: 20,
+      paddingHorizontal: 20,
+      paddingBottom: 24,
+      maxHeight: '92%',
+    },
+    title: { fontSize: 20, fontFamily: FONT.bold, color: COLORS.text, marginBottom: 8 },
+    label: {
+      fontSize: 14,
+      fontFamily: FONT.semibold,
+      color: COLORS.text,
+      marginTop: 14,
+      marginBottom: 8,
+    },
+    labelRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      marginTop: 14,
+      marginBottom: 8,
+    },
+    labelInline: { fontSize: 14, fontFamily: FONT.semibold, color: COLORS.text },
+    aiNoteBtn: {
+      backgroundColor: COLORS.primaryLight,
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      borderRadius: 999,
+      minWidth: 92,
+      alignItems: 'center',
+    },
+    aiNoteBtnMuted: { opacity: 0.6 },
+    aiNoteText: { fontSize: 12, fontFamily: FONT.bold, color: COLORS.primary },
+    input: {
+      fontFamily: FONT.regular,
+      backgroundColor: COLORS.surfaceSoft,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      borderRadius: 16,
+      padding: 12,
+      fontSize: 15,
+      color: COLORS.text,
+    },
+    noteInput: { minHeight: 70, textAlignVertical: 'top' },
+    wrap: { flexDirection: 'row', flexWrap: 'wrap' },
+    daysRow: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+    },
+    dayCircle: {
+      width: 40,
+      height: 40,
+      borderRadius: 20,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      backgroundColor: COLORS.surface,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    dayCircleOn: {
+      backgroundColor: COLORS.primary,
+      borderColor: COLORS.primary,
+    },
+    dayCircleText: {
+      fontSize: 12,
+      fontFamily: FONT.medium,
+      color: COLORS.text,
+    },
+    dayCircleTextOn: {
+      color: COLORS.primaryText,
+      fontFamily: FONT.bold,
+    },
+    timeSection: { marginTop: 14 },
+    timeHeaderRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      marginBottom: 8,
+    },
+    digitalPill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      backgroundColor: COLORS.primarySoft,
+      paddingHorizontal: 12,
+      paddingVertical: 4,
+      borderRadius: 999,
+    },
+    digitalPillActive: {
+      borderWidth: 1,
+      borderColor: COLORS.primary,
+    },
+    digitalInput: {
+      fontFamily: FONT.bold,
+      fontSize: 16,
+      color: COLORS.primary,
+      width: 26,
+      paddingVertical: 0,
+      paddingHorizontal: 0,
+      textAlign: 'center',
+    },
+    digitalColon: {
+      fontFamily: FONT.bold,
+      fontSize: 16,
+      color: COLORS.primary,
+      marginHorizontal: 2,
+    },
+    wheelCard: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: COLORS.surface,
+      borderRadius: 22,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      height: ITEM_H * VISIBLE,
+      overflow: 'hidden',
+      position: 'relative',
+    },
+    wheelHighlight: {
+      position: 'absolute',
+      top: PAD,
+      left: 12,
+      right: 12,
+      height: ITEM_H,
+      borderRadius: 12,
+      backgroundColor: COLORS.primarySoft,
+    },
+    wheelCol: {
+      width: 76,
+      height: ITEM_H * VISIBLE,
+    },
+    wheelColon: {
+      fontSize: 22,
+      fontFamily: FONT.bold,
+      color: COLORS.text,
+      marginHorizontal: 8,
+    },
+    wheelItem: {
+      height: ITEM_H,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    wheelText: {
+      fontFamily: FONT.regular,
+      fontSize: 18,
+      color: COLORS.textSecondary,
+    },
+    wheelTextOn: {
+      fontFamily: FONT.bold,
+      fontSize: 22,
+      color: COLORS.text,
+    },
+    info: {
+      fontFamily: FONT.regular,
+      marginTop: 14,
+      fontSize: 13,
+      color: COLORS.textSecondary,
+      lineHeight: 19,
+    },
+    error: { fontFamily: FONT.regular, color: COLORS.danger, marginTop: 12, fontSize: 13 },
+    actions: { flexDirection: 'row', marginTop: 16 },
+    btn: { flex: 1, paddingVertical: 14, borderRadius: 999, alignItems: 'center' },
+    btnGhost: {
+      backgroundColor: COLORS.surface,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      marginRight: 8,
+    },
+    btnGhostText: { color: COLORS.textSecondary, fontFamily: FONT.semibold },
+    btnPrimary: { backgroundColor: COLORS.primary, marginLeft: 8 },
+    btnPrimaryText: { color: COLORS.primaryText, fontFamily: FONT.bold },
+  });
