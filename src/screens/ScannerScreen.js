@@ -21,7 +21,6 @@ import { useThemedStyles } from '../context/ThemeContext';
 import db from '../data/ingredientsDb.json';
 import {
   analyzeIngredients,
-  SAMPLE_INGREDIENTS,
   hasApiKey,
 } from '../services/ingredientAnalyzerService';
 import {
@@ -373,14 +372,13 @@ export default function ScannerScreen({ navigation }) {
       if (e.code === 'IMAGE_OFFLINE') {
         Alert.alert(
           'Görsel Analizi Kullanılamıyor',
-          'Görsel analiz için internet ve bir Gemini API anahtarı gerekiyor. Bunun yerine içerik listesini "Metin / Örnek" bölümüne yapıştırabilir veya örnek listeyi deneyebilirsin.',
+          'Görsel analiz için internet ve bir Gemini API anahtarı gerekiyor. Bunun yerine içerik listesini "Metin Gir" bölümüne yapıştırabilirsin.',
           [
             { text: 'Tamam', style: 'cancel' },
             {
               text: 'Metin Moduna Geç',
               onPress: () => {
                 setMode('text');
-                if (!text.trim()) setText(SAMPLE_INGREDIENTS);
               },
             },
           ]
@@ -600,9 +598,6 @@ export default function ScannerScreen({ navigation }) {
               value={text}
               onChangeText={setText}
             />
-            <TouchableOpacity style={styles.sampleBtn} onPress={() => setText(SAMPLE_INGREDIENTS)}>
-              <Text style={styles.sampleText}>Örnek İçerik Listesi Doldur</Text>
-            </TouchableOpacity>
           </>
         )}
 
@@ -933,15 +928,6 @@ const createStyles = (COLORS) => StyleSheet.create({
     fontSize: 14,
     color: COLORS.text,
   },
-  sampleBtn: {
-    alignSelf: 'flex-start',
-    marginTop: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 999,
-    backgroundColor: COLORS.primarySoft,
-  },
-  sampleText: { color: COLORS.text, fontFamily: FONT.semibold, fontSize: 12.5 },
   preview: { width: '100%', height: 200, borderRadius: 14, backgroundColor: COLORS.background },
   hint: { fontFamily: FONT.regular, marginTop: 10, fontSize: 12, color: COLORS.textSecondary, lineHeight: 18 },
   analyzeBtn: {

@@ -22,6 +22,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import { FONT, softCardShadow } from '../theme';
 import { useThemedStyles, useTheme } from '../context/ThemeContext';
+import OnboardingModal from '../components/OnboardingModal';
 import { analyzeIngredients } from '../services/ingredientAnalyzerService';
 import { syncAllNotifications } from '../services/notificationService';
 import {
@@ -132,6 +133,7 @@ export default function ProfileScreen({ navigation }) {
   const [ingText, setIngText] = useState('');
   const [ingLoading, setIngLoading] = useState(false);
   const [ingError, setIngError] = useState('');
+  const [onboardingVisible, setOnboardingVisible] = useState(false);
 
   const savedTimerRef = useRef(null);
   const accountSavedTimerRef = useRef(null);
@@ -692,6 +694,24 @@ export default function ProfileScreen({ navigation }) {
             </TouchableOpacity>
           ))}
         </View>
+
+        {/* Uygulama Rehberini Tekrar Aç */}
+        <TouchableOpacity
+          style={styles.guideCard}
+          activeOpacity={0.75}
+          onPress={() => setOnboardingVisible(true)}
+        >
+          <View style={styles.guideIconWrap}>
+            <Ionicons name="compass-outline" size={20} color={COLORS.accent} />
+          </View>
+          <View style={{ flex: 1, marginLeft: 12, paddingRight: 8 }}>
+            <Text style={styles.guideTitle}>Uygulama Rehberini Gör</Text>
+            <Text style={styles.menuSubtitle} numberOfLines={1}>
+              4 adımda SkinCycle kullanım özeti
+            </Text>
+          </View>
+          <Ionicons name="chevron-forward" size={19} color={COLORS.textSecondary} />
+        </TouchableOpacity>
       </ScrollView>
     );
   };
@@ -717,7 +737,7 @@ export default function ProfileScreen({ navigation }) {
             <Text style={styles.subLabel}>Ad Soyad</Text>
             <TextInput
               style={styles.input}
-              placeholder="ör. Berru Yılmaz"
+              placeholder="ör. Berru Tiryaki"
               placeholderTextColor={COLORS.textSecondary}
               value={accountForm.name}
               onChangeText={(t) => setAccountForm((f) => ({ ...f, name: t }))}
@@ -1360,6 +1380,11 @@ export default function ProfileScreen({ navigation }) {
           </View>
         </KeyboardAvoidingView>
       </Modal>
+
+      <OnboardingModal
+        visible={onboardingVisible}
+        onDone={() => setOnboardingVisible(false)}
+      />
       </View>
     </LinearGradient>
   );
@@ -1436,6 +1461,25 @@ const createStyles = (COLORS) => StyleSheet.create({
   },
   menuTitle: { fontSize: 15, fontFamily: FONT.bold, color: COLORS.text },
   menuSubtitle: { fontFamily: FONT.regular, fontSize: 12, color: COLORS.textSecondary, marginTop: 2 },
+  guideCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: COLORS.surface,
+    borderRadius: 20,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    marginTop: 14,
+    ...softCardShadow(COLORS),
+  },
+  guideIconWrap: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    backgroundColor: COLORS.surfaceSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  guideTitle: { fontSize: 14.5, fontFamily: FONT.semibold, color: COLORS.text },
 
   /* Ortak Kart / Form */
   card: {

@@ -22,6 +22,14 @@ import { generateUsageNote } from '../services/assistantService';
 import { DAY_LABELS, LOCATION_LABELS } from '../utils/routineUtils';
 
 const LOCATIONS = ['standalone', 'morning', 'evening'];
+const INTERVAL_OPTIONS = [2, 3, 4, 6];
+const ALL_DAYS_LIST = [0, 1, 2, 3, 4, 5, 6];
+
+const QUICK_INTERVAL_PRESETS = [
+  { id: 'spf', chip: '☀️ Güneş Kremi (2 sa)', productName: 'Güneş Kremi', intervalHours: 2 },
+  { id: 'water', chip: '💧 Su İç (2 sa)', productName: 'Su İç', intervalHours: 2 },
+  { id: 'topical', chip: '🧴 Topikal Bakım (4 sa)', productName: 'Topikal Bakım', intervalHours: 4 },
+];
 
 const ITEM_H = 38;
 const VISIBLE = 3;
@@ -29,6 +37,30 @@ const PAD = ITEM_H * ((VISIBLE - 1) / 2);
 const LOOPS = 5;
 const MID = Math.floor(LOOPS / 2);
 const pad2 = (n) => String(n).padStart(2, '0');
+const toHHMM = ({ hour, minute }) => `${pad2(hour)}:${pad2(minute)}`;
+
+const parseHHMM = (str, fallback) => {
+  const m = String(str || '').match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return { ...fallback };
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (!Number.isFinite(h) || !Number.isFinite(min) || h < 0 || h > 23 || min < 0 || min > 59) {
+    return { ...fallback };
+  }
+  return { hour: h, minute: min };
+};
+
+const computePreviewSlots = (startTime, endTime, intervalHours) => {
+  const startMin = startTime.hour * 60 + startTime.minute;
+  const endMin = endTime.hour * 60 + endTime.minute;
+  const step = Number(intervalHours) * 60;
+  if (!step || endMin <= startMin) return [];
+  const out = [];
+  for (let m = startMin; m <= endMin && out.length < 8 && m < 24 * 60; m += step) {
+    out.push(`${pad2(Math.floor(m / 60))}:${pad2(m % 60)}`);
+  }
+  return out;
+};
 
 const initialState = {
   productName: '',
@@ -39,6 +71,10 @@ const initialState = {
   repeatCount: 0,
   repeatInterval: 15,
   location: 'standalone',
+  scheduleType: 'fixed',
+  intervalHours: 2,
+  startTime: { hour: 9, minute: 0 },
+  endTime: { hour: 21, minute: 0 },
 };
 
 /** 3 satırlı, döngüsel (sonsuz) saat/dakika tekerleği. */
@@ -165,7 +201,14 @@ function TimeWheel({ count, value, onChange, styles }) {
 }
 
 /** Sade dijital başlık (dokunup yazılabilir) + birleşik saat/dakika tekerleği. */
-function CompactTimeSelector({ hour, minute, onChange, styles, colors }) {
+function CompactTimeSelector({
+  label = 'Hatırlatma Saati',
+  hour,
+  minute,
+  onChange,
+  styles,
+  colors,
+}) {
   const [hText, setHText] = useState(pad2(hour));
   const [mText, setMText] = useState(pad2(minute));
   const [hFocus, setHFocus] = useState(false);
@@ -218,7 +261,7 @@ function CompactTimeSelector({ hour, minute, onChange, styles, colors }) {
   return (
     <View style={styles.timeSection}>
       <View style={styles.timeHeaderRow}>
-        <Text style={styles.labelInline}>Hatırlatma Saati</Text>
+        <Text style={styles.labelInline}>{label}</Text>
         <View style={[styles.digitalPill, (hFocus || mFocus) && styles.digitalPillActive]}>
           <TextInput
             style={styles.digitalInput}
@@ -272,6 +315,7 @@ export default function AddRoutineModal({ visible, routine, onClose, onSubmit })
   const { styles, colors: COLORS } = useThemedStyles(createStyles);
   const insets = useSafeAreaInsets();
   const [form, setForm] = useState(initialState);
+  const [editingRange, setEditingRange] = useState('start'); // 'start' | 'end'
   const [noteLoading, setNoteLoading] = useState(false);
   const [error, setError] = useState('');
   const isEdit = !!routine;
@@ -281,6 +325,7 @@ export default function AddRoutineModal({ visible, routine, onClose, onSubmit })
     if (!visible) return;
     setError('');
     setNoteLoading(false);
+    setEditingRange('start');
     setForm(
       routine
         ? {
@@ -288,10 +333,16 @@ export default function AddRoutineModal({ visible, routine, onClose, onSubmit })
             activeId: routine.activeId,
             note: routine.note ?? '',
             days: [...routine.days],
-            time: { hour: routine.hour, minute: routine.minute },
+            time: { hour: routine.hour ?? 21, minute: routine.minute ?? 0 },
             repeatCount: routine.repeatCount ?? 0,
             repeatInterval: routine.repeatInterval ?? 15,
             location: routine.location ?? 'standalone',
+            scheduleType: routine.scheduleType === 'interval' ? 'interval' : 'fixed',
+            intervalHours: INTERVAL_OPTIONS.includes(Number(routine.intervalHours))
+              ? Number(routine.intervalHours)
+              : 2,
+            startTime: parseHHMM(routine.startTime, { hour: 9, minute: 0 }),
+            endTime: parseHHMM(routine.endTime, { hour: 21, minute: 0 }),
           }
         : initialState
     );
@@ -347,12 +398,40 @@ export default function AddRoutineModal({ visible, routine, onClose, onSubmit })
     }
   };
 
+  const switchScheduleType = (nextType) => {
+    setError('');
+    setForm((f) => ({
+      ...f,
+      scheduleType: nextType,
+      days: nextType === 'interval' && f.days.length === 0 ? [...ALL_DAYS_LIST] : f.days,
+    }));
+  };
+
+  const applyIntervalPreset = (preset) => {
+    setError('');
+    setForm((f) => ({
+      ...f,
+      productName: preset.productName,
+      intervalHours: preset.intervalHours,
+    }));
+  };
+
   const submit = () => {
     const cleanName = form.productName.trim();
     if (!selectedActive && !cleanName) {
       return setError('Lütfen bir ürün adı yazın veya aktif içerik seçin.');
     }
     if (form.days.length === 0) return setError('En az bir gün seçmelisin.');
+
+    const isInterval = form.location === 'standalone' && form.scheduleType === 'interval';
+    if (isInterval) {
+      const startMin = form.startTime.hour * 60 + form.startTime.minute;
+      const endMin = form.endTime.hour * 60 + form.endTime.minute;
+      if (endMin <= startMin) {
+        return setError('Bitiş saati başlangıç saatinden sonra olmalıdır.');
+      }
+    }
+
     setError('');
     onSubmit({
       // Ürün adı boşsa seçilen aktifin adı kullanılır
@@ -361,15 +440,26 @@ export default function AddRoutineModal({ visible, routine, onClose, onSubmit })
       category: selectedActive?.category ?? 'safe',
       note: form.note.trim(),
       days: form.days,
-      hour: form.time.hour,
-      minute: form.time.minute,
-      repeatCount: form.repeatCount,
+      hour: isInterval ? form.startTime.hour : form.time.hour,
+      minute: isInterval ? form.startTime.minute : form.time.minute,
+      repeatCount: isInterval ? 0 : form.repeatCount,
       repeatInterval: form.repeatInterval,
       location: form.location,
+      scheduleType: isInterval ? 'interval' : 'fixed',
+      intervalHours: isInterval ? form.intervalHours : null,
+      startTime: isInterval ? toHHMM(form.startTime) : null,
+      endTime: isInterval ? toHHMM(form.endTime) : null,
     });
   };
 
   const standalone = form.location === 'standalone';
+  const isIntervalMode = standalone && form.scheduleType === 'interval';
+  const rangeStartMin = form.startTime.hour * 60 + form.startTime.minute;
+  const rangeEndMin = form.endTime.hour * 60 + form.endTime.minute;
+  const rangeInvalid = isIntervalMode && rangeEndMin <= rangeStartMin;
+  const previewSlots = isIntervalMode
+    ? computePreviewSlots(form.startTime, form.endTime, form.intervalHours)
+    : [];
 
   return (
     <Modal
@@ -473,20 +563,190 @@ export default function AddRoutineModal({ visible, routine, onClose, onSubmit })
 
             {standalone ? (
               <>
-                <CompactTimeSelector
-                  hour={form.time.hour}
-                  minute={form.time.minute}
-                  onChange={(time) => setForm((f) => ({ ...f, time }))}
-                  styles={styles}
-                  colors={COLORS}
-                />
-                <RepeatSettings
-                  count={form.repeatCount}
-                  interval={form.repeatInterval}
-                  onChange={({ count, interval }) =>
-                    setForm((f) => ({ ...f, repeatCount: count, repeatInterval: interval }))
-                  }
-                />
+                <Text style={styles.label}>Zamanlama</Text>
+                <View style={styles.scheduleSegment}>
+                  <TouchableOpacity
+                    activeOpacity={0.8}
+                    style={[
+                      styles.segmentBtn,
+                      form.scheduleType === 'fixed' && styles.segmentBtnOn,
+                    ]}
+                    onPress={() => switchScheduleType('fixed')}
+                  >
+                    <Text
+                      style={[
+                        styles.segmentText,
+                        form.scheduleType === 'fixed' && styles.segmentTextOn,
+                      ]}
+                    >
+                      Sabit Saat
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    activeOpacity={0.8}
+                    style={[
+                      styles.segmentBtn,
+                      form.scheduleType === 'interval' && styles.segmentBtnOn,
+                    ]}
+                    onPress={() => switchScheduleType('interval')}
+                  >
+                    <Text
+                      style={[
+                        styles.segmentText,
+                        form.scheduleType === 'interval' && styles.segmentTextOn,
+                      ]}
+                    >
+                      Saatlik Tekrar
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+
+                {form.scheduleType === 'interval' ? (
+                  <View style={styles.intervalBox}>
+                    <Text style={styles.subHint}>Hızlı Doldur</Text>
+                    <View style={styles.wrap}>
+                      {QUICK_INTERVAL_PRESETS.map((preset) => {
+                        const matched =
+                          form.productName.trim().toLowerCase() ===
+                            preset.productName.toLowerCase() &&
+                          form.intervalHours === preset.intervalHours;
+                        return (
+                          <TouchableOpacity
+                            key={preset.id}
+                            activeOpacity={0.8}
+                            style={[styles.presetChip, matched && styles.presetChipOn]}
+                            onPress={() => applyIntervalPreset(preset)}
+                          >
+                            <Text
+                              style={[
+                                styles.presetChipText,
+                                matched && styles.presetChipTextOn,
+                              ]}
+                            >
+                              {preset.chip}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+
+                    <Text style={styles.label}>Tekrar Sıklığı</Text>
+                    <View style={styles.intervalGrid}>
+                      {INTERVAL_OPTIONS.map((hrs) => {
+                        const on = form.intervalHours === hrs;
+                        return (
+                          <TouchableOpacity
+                            key={hrs}
+                            activeOpacity={0.8}
+                            style={[styles.intervalPill, on && styles.intervalPillOn]}
+                            onPress={() => setForm((f) => ({ ...f, intervalHours: hrs }))}
+                          >
+                            <Text
+                              style={[
+                                styles.intervalPillText,
+                                on && styles.intervalPillTextOn,
+                              ]}
+                            >
+                              {hrs} saatte bir
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+
+                    <Text style={styles.label}>Aktif Saat Aralığı</Text>
+                    <View style={styles.rangeRow}>
+                      <TouchableOpacity
+                        activeOpacity={0.8}
+                        style={[
+                          styles.rangeCard,
+                          editingRange === 'start' && styles.rangeCardActive,
+                        ]}
+                        onPress={() => setEditingRange('start')}
+                      >
+                        <Text style={styles.rangeCardLabel}>Başlangıç</Text>
+                        <Text
+                          style={[
+                            styles.rangeCardValue,
+                            editingRange === 'start' && styles.rangeCardValueActive,
+                          ]}
+                        >
+                          {toHHMM(form.startTime)}
+                        </Text>
+                      </TouchableOpacity>
+
+                      <Text style={styles.rangeDash}>–</Text>
+
+                      <TouchableOpacity
+                        activeOpacity={0.8}
+                        style={[
+                          styles.rangeCard,
+                          editingRange === 'end' && styles.rangeCardActive,
+                        ]}
+                        onPress={() => setEditingRange('end')}
+                      >
+                        <Text style={styles.rangeCardLabel}>Bitiş</Text>
+                        <Text
+                          style={[
+                            styles.rangeCardValue,
+                            editingRange === 'end' && styles.rangeCardValueActive,
+                          ]}
+                        >
+                          {toHHMM(form.endTime)}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+
+                    <CompactTimeSelector
+                      key={editingRange}
+                      label={editingRange === 'start' ? 'Başlangıç Saati' : 'Bitiş Saati'}
+                      hour={
+                        editingRange === 'start' ? form.startTime.hour : form.endTime.hour
+                      }
+                      minute={
+                        editingRange === 'start' ? form.startTime.minute : form.endTime.minute
+                      }
+                      onChange={(t) =>
+                        setForm((f) =>
+                          editingRange === 'start'
+                            ? { ...f, startTime: t }
+                            : { ...f, endTime: t }
+                        )
+                      }
+                      styles={styles}
+                      colors={COLORS}
+                    />
+
+                    {rangeInvalid ? (
+                      <Text style={styles.rangeWarn}>
+                        Bitiş saati başlangıç saatinden sonra olmalıdır.
+                      </Text>
+                    ) : (
+                      previewSlots.length > 0 && (
+                        <Text style={styles.slotPreview}>
+                          Bildirim saatleri ({previewSlots.length}): {previewSlots.join(' · ')}
+                        </Text>
+                      )
+                    )}
+                  </View>
+                ) : (
+                  <>
+                    <CompactTimeSelector
+                      hour={form.time.hour}
+                      minute={form.time.minute}
+                      onChange={(time) => setForm((f) => ({ ...f, time }))}
+                      styles={styles}
+                      colors={COLORS}
+                    />
+                    <RepeatSettings
+                      count={form.repeatCount}
+                      interval={form.repeatInterval}
+                      onChange={({ count, interval }) =>
+                        setForm((f) => ({ ...f, repeatCount: count, repeatInterval: interval }))
+                      }
+                    />
+                  </>
+                )}
               </>
             ) : (
               <Text style={styles.info}>
@@ -589,6 +849,143 @@ const createStyles = (COLORS) =>
     dayCircleTextOn: {
       color: COLORS.primaryText,
       fontFamily: FONT.bold,
+    },
+    scheduleSegment: {
+      flexDirection: 'row',
+      backgroundColor: COLORS.surfaceSoft,
+      borderRadius: 999,
+      padding: 4,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+    },
+    segmentBtn: {
+      flex: 1,
+      paddingVertical: 9,
+      borderRadius: 999,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    segmentBtnOn: {
+      backgroundColor: COLORS.primary,
+    },
+    segmentText: {
+      fontSize: 13,
+      fontFamily: FONT.semibold,
+      color: COLORS.textSecondary,
+    },
+    segmentTextOn: {
+      color: COLORS.primaryText,
+      fontFamily: FONT.bold,
+    },
+    intervalBox: {
+      marginTop: 10,
+    },
+    subHint: {
+      fontSize: 12,
+      fontFamily: FONT.semibold,
+      color: COLORS.textSecondary,
+      marginBottom: 8,
+    },
+    presetChip: {
+      paddingHorizontal: 11,
+      paddingVertical: 7,
+      borderRadius: 999,
+      backgroundColor: COLORS.surface,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      marginRight: 8,
+      marginBottom: 8,
+    },
+    presetChipOn: {
+      backgroundColor: COLORS.primarySoft,
+      borderColor: COLORS.primary,
+    },
+    presetChipText: {
+      fontSize: 12,
+      fontFamily: FONT.semibold,
+      color: COLORS.text,
+    },
+    presetChipTextOn: {
+      color: COLORS.primary,
+    },
+    intervalGrid: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 8,
+    },
+    intervalPill: {
+      width: '48%',
+      paddingVertical: 10,
+      paddingHorizontal: 10,
+      borderRadius: 999,
+      backgroundColor: COLORS.surface,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      alignItems: 'center',
+    },
+    intervalPillOn: {
+      backgroundColor: COLORS.primary,
+      borderColor: COLORS.primary,
+    },
+    intervalPillText: {
+      fontSize: 13,
+      fontFamily: FONT.semibold,
+      color: COLORS.text,
+    },
+    intervalPillTextOn: {
+      color: COLORS.primaryText,
+      fontFamily: FONT.bold,
+    },
+    rangeRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+    },
+    rangeCard: {
+      flex: 1,
+      backgroundColor: COLORS.surface,
+      borderRadius: 16,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      paddingVertical: 10,
+      paddingHorizontal: 14,
+      alignItems: 'center',
+    },
+    rangeCardActive: {
+      borderColor: COLORS.primary,
+      backgroundColor: COLORS.primarySoft,
+    },
+    rangeCardLabel: {
+      fontSize: 11,
+      fontFamily: FONT.semibold,
+      color: COLORS.textSecondary,
+    },
+    rangeCardValue: {
+      marginTop: 2,
+      fontSize: 18,
+      fontFamily: FONT.bold,
+      color: COLORS.text,
+    },
+    rangeCardValueActive: {
+      color: COLORS.primary,
+    },
+    rangeDash: {
+      fontSize: 16,
+      fontFamily: FONT.bold,
+      color: COLORS.textSecondary,
+    },
+    rangeWarn: {
+      marginTop: 8,
+      fontSize: 12,
+      fontFamily: FONT.semibold,
+      color: COLORS.danger,
+    },
+    slotPreview: {
+      marginTop: 8,
+      fontSize: 12,
+      fontFamily: FONT.medium,
+      color: COLORS.textSecondary,
+      lineHeight: 18,
     },
     timeSection: { marginTop: 14 },
     timeHeaderRow: {

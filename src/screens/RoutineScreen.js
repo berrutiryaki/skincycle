@@ -24,6 +24,10 @@ import {
   addCompletionEntries,
   replaceGroupCompletionEntries,
   removeCompletionEntry,
+  toggleManualGroupCompletion,
+  getDailyActives,
+  toggleDailyActive,
+  formatPauseLabel,
   isItemPaused,
   resolveExpiredPauses,
   filterActiveForDay,
@@ -43,6 +47,7 @@ import {
   GROUP_META,
   findConflicts,
   formatTime,
+  getActiveById,
   getStepsForDay,
   getTodayIndex,
   isGroupDoneOn,
@@ -53,7 +58,6 @@ import {
   stepToConflictItem,
   toDateKey,
 } from '../utils/routineUtils';
-import RoutineCard from '../components/RoutineCard';
 import AddRoutineModal from '../components/AddRoutineModal';
 import GroupEditModal from '../components/GroupEditModal';
 import RoutineRunnerModal from '../components/RoutineRunnerModal';
@@ -76,11 +80,77 @@ const WEEK_SECTIONS = [
   { groupId: null, title: 'Hatırlatıcılar' },
 ];
 
+const DEFAULT_ACTIVE_CHIPS = ['BHA', 'AHA', 'Retinol', 'C Vitamini'];
+
+const ACTIVE_CHIP_RULES = [
+  { label: 'BHA', regex: /\b(bha|salisilik|salicylic|betaine\s+salicylate)\b/i },
+  { label: 'AHA', regex: /\b(aha|glikolik|glycolic|laktik|lactic|mandelik|mandelic)\b/i },
+  { label: 'Retinal', regex: /\bretinal(dehyde)?\b/i },
+  { label: 'Retinol', regex: /\b(retinol|retinoid|adapalen|adapalene|tretinoin)\b/i },
+  { label: 'C Vitamini', regex: /\b(c\s*vitamini|vitamin\s*c|askorbik|ascorbic)\b/i },
+  { label: 'Azelaik Asit', regex: /\b(azelaik|azelaic)\b/i },
+  { label: 'Benzoil Peroksit', regex: /\b(benzoil\s*peroksit|benzoyl\s*peroxide)\b/i },
+  { label: 'Peeling', regex: /\bpeeling\b/i },
+];
+
+const ACTIVE_ID_CHIP_LABELS = {
+  bha: 'BHA',
+  aha: 'AHA',
+  retinoid: 'Retinol',
+  vitc: 'C Vitamini',
+};
+
+/** Kullanıcının mevcut rutin adımlarından ve hatırlatıcılarından aktif çip listesi çıkarır. */
+const extractUserActiveChips = (groups, routines) => {
+  const found = [];
+  const pushChip = (label) => {
+    const clean = String(label || '').trim();
+    if (clean && !found.includes(clean)) found.push(clean);
+  };
+
+  const inspect = (name, activeId, category) => {
+    const cleanName = String(name || '').trim();
+    for (const rule of ACTIVE_CHIP_RULES) {
+      if (rule.regex.test(cleanName)) {
+        pushChip(rule.label);
+        return;
+      }
+    }
+    if (activeId && ACTIVE_ID_CHIP_LABELS[activeId]) {
+      pushChip(ACTIVE_ID_CHIP_LABELS[activeId]);
+      return;
+    }
+    if (category === 'active' && cleanName) {
+      pushChip(cleanName.length > 20 ? `${cleanName.slice(0, 19)}…` : cleanName);
+    }
+  };
+
+  GROUP_IDS.forEach((id) => {
+    const steps = groups?.[id]?.steps || [];
+    steps.forEach((s) => {
+      if (!isLinkedStep(s)) inspect(s.name, s.activeId, s.category);
+    });
+  });
+
+  (routines || []).forEach((r) => {
+    inspect(r.productName, r.activeId, r.category);
+  });
+
+  return found.length > 0 ? found : DEFAULT_ACTIVE_CHIPS;
+};
+
 /** Kutusuz, doğrudan ekran gradyanı üstünde duran 7 günlük takvim şeridi. */
-function FramelessWeekStrip({ logs }) {
-  const { styles } = useThemedStyles(createStyles);
+function FramelessWeekStrip({
+  logs,
+  dailyActives,
+  activeChipOptions,
+  onTogglePastGroup,
+  onToggleDayActive,
+}) {
+  const { styles, colors: COLORS } = useThemedStyles(createStyles);
   const [selectedKey, setSelectedKey] = useState(null);
 
+  const todayKey = toDateKey();
   const days = Array.from({ length: 7 }, (_, i) => {
     const d = new Date();
     d.setDate(d.getDate() - (6 - i));
@@ -94,12 +164,32 @@ function FramelessWeekStrip({ logs }) {
 
   const selected = days.find((d) => d.key === selectedKey);
   const entries = selected ? logs[selected.key] || [] : [];
+  const selectedActives = selected ? dailyActives?.[selected.key]?.actives || [] : [];
+  const isPastDay = !!selected && selected.key < todayKey;
+  const isNotFuture = !!selected && selected.key <= todayKey;
+  const morningDone =
+    isPastDay && entries.some((e) => e.groupId === 'morning' && e.status === 'done');
+  const eveningDone =
+    isPastDay && entries.some((e) => e.groupId === 'evening' && e.status === 'done');
+  const mergedChips = isNotFuture
+    ? [...new Set([...(activeChipOptions || DEFAULT_ACTIVE_CHIPS), ...selectedActives])]
+    : [];
+  const visibleSections = isPastDay
+    ? WEEK_SECTIONS.filter((s) => s.groupId === null)
+    : WEEK_SECTIONS;
+  const visibleEntries = isPastDay
+    ? entries.filter((e) => (e.groupId ?? null) === null)
+    : entries;
+  const hasPastActivity = morningDone || eveningDone || selectedActives.length > 0;
+  const activeChipIconColor = COLORS.isDark ? '#F3B8C8' : '#A65A70';
 
   return (
     <View style={styles.weekWrap}>
       <View style={styles.weekStrip}>
         {days.map((d) => {
-          const hasDone = (logs[d.key] || []).some((e) => e.status === 'done');
+          const dayActives = dailyActives?.[d.key]?.actives || [];
+          const hasDone =
+            (logs[d.key] || []).some((e) => e.status === 'done') || dayActives.length > 0;
           const isSelected = d.key === selectedKey;
           return (
             <TouchableOpacity
@@ -140,11 +230,99 @@ function FramelessWeekStrip({ logs }) {
             {DAY_FULL_NAMES[selected.dayIndex]}, {selected.date}
             {selected.isToday ? ' (Bugün)' : ''}
           </Text>
-          {entries.length === 0 ? (
-            <Text style={styles.weekEmpty}>Bu gün için kayıt yok.</Text>
+
+          {isPastDay && onTogglePastGroup && (
+            <View style={styles.weekManualRow}>
+              <TouchableOpacity
+                activeOpacity={0.8}
+                style={[styles.weekManualBtn, morningDone && styles.weekManualBtnOn]}
+                onPress={() => onTogglePastGroup(selected.key, 'morning')}
+                accessibilityRole="button"
+                accessibilityState={{ selected: morningDone }}
+              >
+                <Ionicons
+                  name={morningDone ? 'checkmark-circle' : 'sunny-outline'}
+                  size={15}
+                  color={morningDone ? COLORS.primaryText : COLORS.textSecondary}
+                />
+                <Text
+                  style={[styles.weekManualText, morningDone && styles.weekManualTextOn]}
+                  numberOfLines={1}
+                >
+                  Sabah Yapıldı
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                activeOpacity={0.8}
+                style={[styles.weekManualBtn, eveningDone && styles.weekManualBtnOn]}
+                onPress={() => onTogglePastGroup(selected.key, 'evening')}
+                accessibilityRole="button"
+                accessibilityState={{ selected: eveningDone }}
+              >
+                <Ionicons
+                  name={eveningDone ? 'checkmark-circle' : 'moon-outline'}
+                  size={15}
+                  color={eveningDone ? COLORS.primaryText : COLORS.textSecondary}
+                />
+                <Text
+                  style={[styles.weekManualText, eveningDone && styles.weekManualTextOn]}
+                  numberOfLines={1}
+                >
+                  Akşam Yapıldı
+                </Text>
+              </TouchableOpacity>
+            </View>
+          )}
+
+          {isNotFuture && onToggleDayActive && (
+            <View style={styles.weekActivesBlock}>
+              <Text style={styles.weekActivesTitle}>Kullanılan Aktifler</Text>
+              <View style={styles.weekActivesWrap}>
+                {mergedChips.map((chip) => {
+                  const active = selectedActives.includes(chip);
+                  return (
+                    <TouchableOpacity
+                      key={chip}
+                      activeOpacity={0.8}
+                      style={[styles.weekActiveChip, active && styles.weekActiveChipOn]}
+                      onPress={() => onToggleDayActive(selected.key, chip)}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                    >
+                      {active && (
+                        <Ionicons name="checkmark" size={12} color={activeChipIconColor} />
+                      )}
+                      <Text
+                        style={[
+                          styles.weekActiveChipText,
+                          active && styles.weekActiveChipTextOn,
+                        ]}
+                      >
+                        {chip}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+          )}
+
+          {visibleEntries.length === 0 ? (
+            !isPastDay ? (
+              selectedActives.length === 0 && (
+                <Text style={styles.weekEmpty}>Bu gün için kayıt yok.</Text>
+              )
+            ) : (
+              !hasPastActivity && (
+                <Text style={styles.weekEmpty}>
+                  O gün yaptığın rutinleri ve aktifleri yukarıdan işaretleyebilirsin.
+                </Text>
+              )
+            )
           ) : (
-            WEEK_SECTIONS.map((section) => {
-              const rows = entries.filter((e) => (e.groupId ?? null) === section.groupId);
+            visibleSections.map((section) => {
+              const rows = visibleEntries.filter((e) => (e.groupId ?? null) === section.groupId);
               if (rows.length === 0) return null;
               return (
                 <View key={section.title} style={{ marginTop: 8 }}>
@@ -170,6 +348,180 @@ function FramelessWeekStrip({ logs }) {
           )}
         </View>
       )}
+    </View>
+  );
+}
+
+const SOS_ACTIVE_NAME_REGEX =
+  /\b(bha|salisilik|salicylic|aha|glikolik|glycolic|laktik|lactic|mandelik|mandelic|retinol|retinal|retinoid|adapalen|tretinoin|azelaik|azelaic|benzoil|benzoyl|peeling|eksfoliyan|c\s*vitamini|vitamin\s*c|askorbik|ascorbic)\b/i;
+
+const isRoutineSosAffected = (routine) =>
+  routine?.category === 'active' ||
+  SOS_ACTIVE_NAME_REGEX.test(String(routine?.productName || ''));
+
+/** Bağımsız ve bağlı hatırlatıcı kartı (sabit saatli ve saatlik tekrarlı). */
+function ReminderCard({
+  routine,
+  sosPaused = false,
+  scheduledToday,
+  doneToday,
+  onEdit,
+  onDelete,
+  onDone,
+  onSnooze,
+  onTogglePause,
+}) {
+  const { styles, colors: COLORS } = useThemedStyles(createStyles);
+  const active = getActiveById(routine.activeId);
+  const linkedMeta = routine.location !== 'standalone' ? GROUP_META[routine.location] : null;
+  const isInterval = !linkedMeta && routine.scheduleType === 'interval';
+  const userPaused = isItemPaused(routine);
+  const pauseLabel = formatPauseLabel(routine);
+  const isDimmed = userPaused || sosPaused;
+  const showActions = !linkedMeta && !userPaused && !sosPaused;
+  const allDays = Array.isArray(routine.days) && new Set(routine.days).size === 7;
+  const hours = Number(routine.intervalHours) || 2;
+  const startText = routine.startTime || '09:00';
+  const endText = routine.endTime || '21:00';
+  const softDayAccent = COLORS.isDark ? COLORS.accent : COLORS.primary;
+
+  return (
+    <View style={[styles.ivCard, isDimmed && styles.ivCardPaused]}>
+      <View style={styles.ivHeader}>
+        <View style={{ flex: 1, paddingRight: 8 }}>
+          <Text style={styles.ivName}>{routine.productName}</Text>
+          <Text style={styles.ivActive}>
+            {active
+              ? active.id === 'cleanser'
+                ? 'Yüz Temizleyici'
+                : active.name
+              : isInterval
+              ? 'Saatlik hatırlatıcı'
+              : 'Özel hatırlatıcı'}
+          </Text>
+        </View>
+        {onTogglePause && (
+          <TouchableOpacity
+            onPress={() => onTogglePause(routine)}
+            hitSlop={10}
+            style={{ marginRight: 12 }}
+            accessibilityLabel={userPaused ? 'Devam ettir' : 'Duraklat'}
+          >
+            <Ionicons
+              name={userPaused ? 'play-circle-outline' : 'pause-circle-outline'}
+              size={21}
+              color={userPaused ? COLORS.primary : COLORS.warning}
+            />
+          </TouchableOpacity>
+        )}
+        <TouchableOpacity onPress={() => onEdit(routine)} hitSlop={10} style={{ marginRight: 12 }}>
+          <Ionicons name="create-outline" size={20} color={COLORS.textSecondary} />
+        </TouchableOpacity>
+        <TouchableOpacity onPress={() => onDelete(routine)} hitSlop={10}>
+          <Ionicons name="trash-outline" size={20} color={COLORS.danger} />
+        </TouchableOpacity>
+      </View>
+
+      {allDays ? (
+        <View style={styles.ivEveryDayPill}>
+          <Ionicons name="calendar-outline" size={12} color={softDayAccent} />
+          <Text style={styles.ivEveryDayText}>Her gün</Text>
+        </View>
+      ) : (
+        <View style={styles.ivDaysRow}>
+          {DAY_LABELS.map((label, i) => {
+            const activeDay = routine.days.includes(i);
+            return (
+              <View key={label} style={[styles.ivDayBadge, activeDay && styles.ivDayBadgeOn]}>
+                <Text style={[styles.ivDayText, activeDay && styles.ivDayTextOn]} numberOfLines={1}>
+                  {label}
+                </Text>
+              </View>
+            );
+          })}
+        </View>
+      )}
+
+      {linkedMeta ? (
+        <View style={styles.ivLinkedRow}>
+          <Ionicons name={linkedMeta.icon} size={13} color={COLORS.accent} />
+          <Text style={styles.ivLinkedText} numberOfLines={1}>
+            {linkedMeta.short} rutininde • bildirim rutin saatinde gelir
+          </Text>
+        </View>
+      ) : isInterval ? (
+        <View style={styles.ivScheduleRow}>
+          <View style={styles.ivSchedulePill}>
+            <Ionicons name="repeat-outline" size={14} color={softDayAccent} />
+            <Text style={styles.ivScheduleText}>
+              Her {hours} saatte bir · {startText} – {endText}
+            </Text>
+          </View>
+          {!userPaused && sosPaused && (
+            <View style={styles.ivPausedBadge}>
+              <Text style={styles.ivPausedText}>SOS: Duraklatıldı</Text>
+            </View>
+          )}
+        </View>
+      ) : (
+        <View style={styles.ivTimeRow}>
+          <Ionicons name="time-outline" size={14} color={COLORS.textSecondary} />
+          <Text style={styles.ivTimeText}>{formatTime(routine.hour, routine.minute)}</Text>
+          {routine.repeatCount > 0 && (
+            <Text style={styles.ivRepeatText}>
+              • Tekrar: {routine.repeatCount} kez / {routine.repeatInterval} dk
+            </Text>
+          )}
+          {!userPaused && sosPaused && (
+            <View style={styles.ivPausedBadge}>
+              <Text style={styles.ivPausedText}>SOS: Duraklatıldı</Text>
+            </View>
+          )}
+        </View>
+      )}
+
+      {userPaused && !!pauseLabel && (
+        <View style={styles.ivPausedBadgeInline}>
+          <Text style={styles.ivPausedText} numberOfLines={1}>
+            ⏸ {pauseLabel}
+          </Text>
+        </View>
+      )}
+
+      {!!routine.note && <Text style={styles.ivNote}>📝 {routine.note}</Text>}
+
+      {showActions &&
+        (!scheduledToday ? (
+          <Text style={styles.ivNotToday}>Bugün planlı değil</Text>
+        ) : isInterval ? null : doneToday ? (
+          <View style={styles.ivActions}>
+            <TouchableOpacity
+              style={[styles.ivBtn, styles.ivBtnDone]}
+              onPress={() => onDone(routine)}
+              accessibilityRole="button"
+              accessibilityState={{ selected: true }}
+            >
+              <Text style={styles.ivBtnDoneText}>✓ Yapıldı</Text>
+            </TouchableOpacity>
+          </View>
+        ) : (
+          <View style={styles.ivActions}>
+            <TouchableOpacity
+              style={[styles.ivBtn, styles.ivBtnPrimary]}
+              onPress={() => onDone(routine)}
+              accessibilityRole="button"
+              accessibilityState={{ selected: false }}
+            >
+              <Text style={styles.ivBtnPrimaryText}>✓ Yaptım</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.ivBtn, styles.ivBtnGhost]}
+              onPress={() => onSnooze(routine)}
+            >
+              <Text style={styles.ivBtnGhostText}>+15 dk Ertele</Text>
+            </TouchableOpacity>
+          </View>
+        ))}
     </View>
   );
 }
@@ -283,11 +635,12 @@ function RoutineGroupCard({
 }
 
 const loadAll = async () => {
-  const [routines, groups, sosActive, logs] = await Promise.all([
+  const [routines, groups, sosActive, logs, dailyActives] = await Promise.all([
     getRoutines(),
     getGroups(),
     getSosMode(),
     getCompletionLogs(),
+    getDailyActives(),
   ]);
   const normalized = routines.map(normalizeRoutine);
   const reconciled = reconcileGroups(groups, normalized);
@@ -300,6 +653,7 @@ const loadAll = async () => {
     groups: resolved.groups,
     sosActive,
     logs,
+    dailyActives,
     expiredReactivated: resolved.changed,
   };
 };
@@ -345,6 +699,7 @@ export default function RoutineScreen({ navigation }) {
     groups: createDefaultGroups(),
     sosActive: false,
     logs: {},
+    dailyActives: {},
   });
   const dataRef = useRef(data);
 
@@ -355,7 +710,7 @@ export default function RoutineScreen({ navigation }) {
   const [runner, setRunner] = useState({ visible: false, group: null, steps: [], sosSkipped: [] });
   const listRef = useRef(null);
 
-  const { routines, groups, sosActive, logs } = data;
+  const { routines, groups, sosActive, logs, dailyActives } = data;
 
   /* ------------------------- Durum yönetimi ------------------------- */
 
@@ -389,6 +744,7 @@ export default function RoutineScreen({ navigation }) {
         groups: loaded.groups,
         sosActive: loaded.sosActive,
         logs: loaded.logs,
+        dailyActives: loaded.dailyActives,
       });
       if (loaded.expiredReactivated || Date.now() - lastSyncAt > SYNC_INTERVAL_MS) {
         runSync();
@@ -639,15 +995,34 @@ export default function RoutineScreen({ navigation }) {
     Alert.alert('Ertelendi ⏰', `"${routine.productName}" 15 dakika sonra tekrar hatırlatılacak.`);
   };
 
+  const handleTogglePastGroup = async (dateKey, groupId) => {
+    if (!dateKey || dateKey >= toDateKey()) return;
+    const nextLogs = await toggleManualGroupCompletion(dateKey, groupId);
+    commit({ ...dataRef.current, logs: nextLogs });
+  };
+
+  const handleToggleDayActive = async (dateKey, activeLabel) => {
+    if (!dateKey || dateKey > toDateKey()) return;
+    const nextDailyActives = await toggleDailyActive(dateKey, activeLabel);
+    commit({ ...dataRef.current, dailyActives: nextDailyActives });
+  };
+
   /* ------------------------------ Arayüz ------------------------------ */
 
   const todayIdx = getTodayIndex();
   const todayKey = toDateKey();
   const editingGroup = editingGroupId ? groups[editingGroupId] : null;
+  const activeChipOptions = extractUserActiveChips(groups, routines);
 
   const header = (
     <View>
-      <FramelessWeekStrip logs={logs} />
+      <FramelessWeekStrip
+        logs={logs}
+        dailyActives={dailyActives}
+        activeChipOptions={activeChipOptions}
+        onTogglePastGroup={handleTogglePastGroup}
+        onToggleDayActive={handleToggleDayActive}
+      />
 
       <View style={[styles.sosCard, sosActive && styles.sosCardOn]}>
         <Ionicons
@@ -730,19 +1105,23 @@ export default function RoutineScreen({ navigation }) {
           data={routines}
           keyExtractor={(item) => item.id}
           ListHeaderComponent={header}
-          renderItem={({ item }) => (
-            <RoutineCard
-              routine={item}
-              sosPaused={sosActive && item.location === 'standalone' && item.category === 'active'}
-              scheduledToday={item.days.includes(todayIdx)}
-              doneToday={isRoutineDoneOn(logs, todayKey, item.id)}
-              onEdit={openEdit}
-              onDelete={deleteRoutine}
-              onDone={toggleDone}
-              onSnooze={snooze}
-              onTogglePause={handleTogglePause}
-            />
-          )}
+          renderItem={({ item }) => {
+            const sosPaused =
+              sosActive && item.location === 'standalone' && isRoutineSosAffected(item);
+            return (
+              <ReminderCard
+                routine={item}
+                sosPaused={sosPaused}
+                scheduledToday={item.days.includes(todayIdx)}
+                doneToday={isRoutineDoneOn(logs, todayKey, item.id)}
+                onEdit={openEdit}
+                onDelete={deleteRoutine}
+                onDone={toggleDone}
+                onSnooze={snooze}
+                onTogglePause={handleTogglePause}
+              />
+            );
+          }}
           contentContainerStyle={{ paddingBottom: 32 }}
           showsVerticalScrollIndicator={false}
           ListEmptyComponent={
@@ -875,6 +1254,80 @@ const createStyles = (COLORS) => StyleSheet.create({
     ...softCardShadow(COLORS),
   },
   weekSummaryTitle: { fontSize: 14, fontFamily: FONT.bold, color: COLORS.text },
+  weekManualRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 10,
+    marginBottom: 4,
+  },
+  weekManualBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: 999,
+    backgroundColor: COLORS.surfaceSoft,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  weekManualBtnOn: {
+    backgroundColor: COLORS.primary,
+    borderColor: COLORS.primary,
+  },
+  weekManualText: {
+    fontSize: 12,
+    fontFamily: FONT.semibold,
+    color: COLORS.text,
+  },
+  weekManualTextOn: {
+    color: COLORS.primaryText,
+  },
+  weekActivesBlock: {
+    marginTop: 10,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.border,
+  },
+  weekActivesTitle: {
+    fontSize: 11.5,
+    fontFamily: FONT.semibold,
+    color: COLORS.textSecondary,
+    marginBottom: 7,
+  },
+  weekActivesWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  weekActiveChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: COLORS.surfaceSoft,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  weekActiveChipOn: {
+    backgroundColor: COLORS.isDark
+      ? 'rgba(201, 123, 144, 0.22)'
+      : 'rgba(201, 123, 144, 0.14)',
+    borderColor: COLORS.isDark ? '#D98FA4' : COLORS.accent,
+  },
+  weekActiveChipText: {
+    fontSize: 12,
+    fontFamily: FONT.medium,
+    color: COLORS.text,
+  },
+  weekActiveChipTextOn: {
+    color: COLORS.isDark ? '#F3B8C8' : '#A65A70',
+    fontFamily: FONT.semibold,
+  },
   weekEmpty: { fontFamily: FONT.regular, marginTop: 6, fontSize: 13, color: COLORS.textSecondary },
   weekSectionTitle: {
     fontSize: 12,
@@ -1000,4 +1453,127 @@ const createStyles = (COLORS) => StyleSheet.create({
   sectionTitle: { fontSize: 16, fontFamily: FONT.bold, color: COLORS.text, marginTop: 6, marginBottom: 10 },
   empty: { padding: 24, alignItems: 'center' },
   emptyText: { color: COLORS.textSecondary, textAlign: 'center', lineHeight: 20 },
+
+  /* Bağımsız / Bağlı Hatırlatıcı Kartı */
+  ivCard: {
+    backgroundColor: COLORS.surface,
+    borderRadius: 22,
+    padding: 15,
+    marginBottom: 12,
+    gap: 8,
+    ...softCardShadow(COLORS),
+  },
+  ivCardPaused: { opacity: 0.7 },
+  ivHeader: { flexDirection: 'row', alignItems: 'flex-start' },
+  ivName: { fontSize: 15, fontFamily: FONT.bold, color: COLORS.text },
+  ivActive: { fontFamily: FONT.medium, fontSize: 12, color: COLORS.accent, marginTop: 1 },
+  ivEveryDayPill: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: COLORS.primarySoft,
+    borderWidth: 1,
+    borderColor: COLORS.isDark ? COLORS.secondary : 'rgba(58, 90, 72, 0.18)',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  ivEveryDayText: {
+    fontSize: 11.5,
+    fontFamily: FONT.semibold,
+    color: COLORS.isDark ? COLORS.accent : COLORS.primary,
+  },
+  ivDaysRow: { flexDirection: 'row', gap: 4 },
+  ivDayBadge: {
+    flex: 1,
+    height: 26,
+    paddingHorizontal: 0,
+    borderRadius: 999,
+    backgroundColor: COLORS.surfaceSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  ivDayBadgeOn: {
+    backgroundColor: COLORS.primarySoft,
+    borderWidth: 1,
+    borderColor: COLORS.isDark ? COLORS.secondary : 'rgba(58, 90, 72, 0.2)',
+  },
+  ivDayText: { fontFamily: FONT.medium, fontSize: 11, color: COLORS.textSecondary },
+  ivDayTextOn: {
+    color: COLORS.isDark ? COLORS.accent : COLORS.primary,
+    fontFamily: FONT.semibold,
+  },
+  ivLinkedRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  ivLinkedText: {
+    flex: 1,
+    fontSize: 12,
+    color: COLORS.textSecondary,
+    fontFamily: FONT.medium,
+  },
+  ivTimeRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap' },
+  ivTimeText: { marginLeft: 5, fontSize: 13, fontFamily: FONT.semibold, color: COLORS.text },
+  ivRepeatText: {
+    fontFamily: FONT.regular,
+    marginLeft: 8,
+    fontSize: 12,
+    color: COLORS.textSecondary,
+  },
+  ivScheduleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  ivSchedulePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: COLORS.primarySoft,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+  },
+  ivScheduleText: {
+    fontSize: 12.5,
+    fontFamily: FONT.semibold,
+    color: COLORS.isDark ? COLORS.accent : COLORS.primary,
+  },
+  ivPausedBadge: {
+    marginLeft: 4,
+    backgroundColor: COLORS.warningSoft,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  ivPausedBadgeInline: {
+    alignSelf: 'flex-start',
+    backgroundColor: COLORS.warningSoft,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  ivPausedText: { fontSize: 11, color: COLORS.warning, fontFamily: FONT.semibold },
+  ivNote: { fontFamily: FONT.regular, fontSize: 12.5, color: COLORS.textSecondary, lineHeight: 17 },
+  ivNotToday: { fontFamily: FONT.regular, fontSize: 12, color: COLORS.textSecondary },
+  ivActions: { flexDirection: 'row', gap: 8, marginTop: 2 },
+  ivBtn: { flex: 1, paddingVertical: 9, borderRadius: 999, alignItems: 'center' },
+  ivBtnDone: {
+    backgroundColor: COLORS.successSoft,
+    borderWidth: COLORS.isDark ? 1 : 0,
+    borderColor: COLORS.border,
+  },
+  ivBtnDoneText: { color: COLORS.success, fontSize: 13, fontFamily: FONT.semibold },
+  ivBtnPrimary: { backgroundColor: COLORS.primary },
+  ivBtnPrimaryText: { color: COLORS.primaryText, fontSize: 13, fontFamily: FONT.semibold },
+  ivBtnGhost: {
+    backgroundColor: COLORS.surfaceSoft,
+    borderWidth: COLORS.isDark ? 1 : 0,
+    borderColor: COLORS.border,
+  },
+  ivBtnGhostText: { color: COLORS.text, fontSize: 13, fontFamily: FONT.semibold },
 });

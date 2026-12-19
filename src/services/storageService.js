@@ -197,6 +197,99 @@ export const removeCompletionEntry = async (dateKey, entryId) => {
   return next;
 };
 
+/**
+ * Geçmiş bir gün için Sabah/Akşam rutinini tek dokunuşla manuel olarak yapıldı/yapılmadı işaretler.
+ * Mevcut `{ id, label, groupId, status }` tamamlama kaydı biçimini birebir kullanır.
+ */
+export const toggleManualGroupCompletion = async (dateKey, groupId) => {
+  if (!dateKey || (groupId !== 'morning' && groupId !== 'evening')) {
+    return getCompletionLogs();
+  }
+  const logs = await getCompletionLogs();
+  const hasDone = (logs[dateKey] || []).some(
+    (e) => e.groupId === groupId && e.status === 'done'
+  );
+  if (hasDone) {
+    return replaceGroupCompletionEntries(dateKey, groupId, []);
+  }
+  const label = groupId === 'morning' ? 'Sabah Rutini' : 'Akşam Rutini';
+  return replaceGroupCompletionEntries(dateKey, groupId, [
+    {
+      id: `manual:${groupId}`,
+      label,
+      groupId,
+      status: 'done',
+    },
+  ]);
+};
+
+/* ------------------------- Günlük kullanılan aktifler ------------------------- */
+
+const DAILY_ACTIVES_KEY = '@skincycle_daily_actives_v1';
+
+const pruneDailyActives = (map) => {
+  const cutoff = new Date();
+  cutoff.setDate(cutoff.getDate() - LOG_RETENTION_DAYS);
+  const cutoffKey = toDateKey(cutoff);
+  const kept = {};
+  let changed = false;
+  Object.keys(map || {}).forEach((key) => {
+    const actives = Array.isArray(map[key]?.actives)
+      ? map[key].actives.map((a) => String(a || '').trim()).filter(Boolean)
+      : [];
+    if (key >= cutoffKey && actives.length > 0) {
+      kept[key] = { actives: [...new Set(actives)] };
+    } else {
+      changed = true;
+    }
+  });
+  return { kept, changed };
+};
+
+/** { 'YYYY-MM-DD': { actives: string[] } } */
+export const getDailyActives = async () => {
+  try {
+    const json = await AsyncStorage.getItem(DAILY_ACTIVES_KEY);
+    const parsed = json != null ? JSON.parse(json) : {};
+    const { kept, changed } = pruneDailyActives(parsed);
+    if (changed) await AsyncStorage.setItem(DAILY_ACTIVES_KEY, JSON.stringify(kept));
+    return kept;
+  } catch (e) {
+    console.error('Günlük aktif kayıtları okunamadı:', e);
+    return {};
+  }
+};
+
+/**
+ * Belirli tarihe (`YYYY-MM-DD`) ait `actives: string[]` kaydında verilen aktif etiketi ekler veya kaldırır.
+ * Mevcut sabah/akşam tamamlama kayıtlarına (`@skincycle_completion_logs`) dokunmaz.
+ */
+export const toggleDailyActive = async (dateKey, activeLabel) => {
+  const cleanLabel = String(activeLabel ?? '').trim();
+  if (!dateKey || !cleanLabel) return getDailyActives();
+
+  const current = await getDailyActives();
+  const prevList = Array.isArray(current[dateKey]?.actives) ? current[dateKey].actives : [];
+  const exists = prevList.includes(cleanLabel);
+  const nextList = exists
+    ? prevList.filter((item) => item !== cleanLabel)
+    : [...prevList, cleanLabel];
+
+  const next = { ...current };
+  if (nextList.length > 0) {
+    next[dateKey] = { actives: nextList };
+  } else {
+    delete next[dateKey];
+  }
+
+  try {
+    await AsyncStorage.setItem(DAILY_ACTIVES_KEY, JSON.stringify(next));
+  } catch (e) {
+    console.error('Günlük aktif kaydı güncellenemedi:', e);
+  }
+  return next;
+};
+
 
 /* ----------------------- Asistan rutin aksiyonu ----------------------- */
 
@@ -625,6 +718,7 @@ const ALL_SKINCYCLE_KEYS = [
   SOS_MODE_KEY,
   GROUPS_KEY,
   LOGS_KEY,
+  DAILY_ACTIVES_KEY,
   SCAN_HISTORY_KEY,
   '@skincycle_scan_cache_v1',
   SKIN_PROFILE_KEY,

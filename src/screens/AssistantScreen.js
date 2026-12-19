@@ -12,6 +12,7 @@ import {
     FlatList,
     TouchableOpacity,
     Pressable,
+    Image,
     Alert,
     ActivityIndicator,
     KeyboardAvoidingView,
@@ -24,6 +25,7 @@ import {
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Clipboard from 'expo-clipboard';
+import * as ImagePicker from 'expo-image-picker';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
@@ -40,6 +42,7 @@ import { syncAllNotifications } from '../services/notificationService';
 import { stepDaysText } from '../utils/routineUtils';
 
 const STORAGE_KEY = '@skincycle_chat_sessions';
+const DEFAULT_IMAGE_PROMPT = 'Bu fotoğrafı cilt bakımı açısından inceler misin?';
 const DRAWER_WIDTH = Dimensions.get('window').width;
 
 const QUICK_QUESTIONS = [
@@ -169,6 +172,7 @@ function Bubble({
     onCancelEdit,
     onSaveEdit,
     onLongPressMessage,
+    onPressImage,
     onApplyAction,
     onApplyProfileAction,
     applyingId,
@@ -226,6 +230,22 @@ function Bubble({
                         onLongPress={() => onLongPressMessage(message)}
                         style={[styles.bubble, styles.bubbleUser]}
                     >
+                        {!!message.imageUri && (
+                            <TouchableOpacity
+                                activeOpacity={0.85}
+                                delayLongPress={260}
+                                onPress={() => onPressImage?.(message.imageUri)}
+                                onLongPress={() => onLongPressMessage(message)}
+                                accessibilityRole="imagebutton"
+                                accessibilityLabel="Fotoğrafı tam ekran görüntüle"
+                            >
+                                <Image
+                                    source={{ uri: message.imageUri }}
+                                    style={styles.bubbleImage}
+                                    resizeMode="cover"
+                                />
+                            </TouchableOpacity>
+                        )}
                         <Text style={[styles.bubbleText, styles.bubbleTextUser]}>
                             {message.text}
                         </Text>
@@ -281,6 +301,9 @@ export default function AssistantScreen({ navigation, route }) {
     const [sessions, setSessions] = useState([]);
     const [activeId, setActiveId] = useState(null);
     const [input, setInput] = useState('');
+    const [pendingImage, setPendingImage] = useState(null); // { uri, base64, mimeType }
+    const [previewImageUri, setPreviewImageUri] = useState(null);
+    const [previewError, setPreviewError] = useState(false);
     const [editingMsgId, setEditingMsgId] = useState(null);
     const [editingText, setEditingText] = useState('');
     const [menuMessage, setMenuMessage] = useState(null);
@@ -316,9 +339,11 @@ export default function AssistantScreen({ navigation, route }) {
                 const json = await AsyncStorage.getItem(STORAGE_KEY);
                 if (json) {
                     const list = JSON.parse(json);
-                    setSessions(list);
-                    if (list.length) {
-                        setActiveId([...list].sort((a, b) => b.updatedAt - a.updatedAt)[0].id);
+                    if (Array.isArray(list)) {
+                        const nonEmpty = list.filter(
+                            (s) => Array.isArray(s?.messages) && s.messages.length > 0
+                        );
+                        setSessions(nonEmpty);
                     }
                 }
             } catch (e) {
@@ -331,7 +356,14 @@ export default function AssistantScreen({ navigation, route }) {
 
     useEffect(() => {
         if (!loaded) return;
-        AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(sessions)).catch((e) =>
+        // Depolamayı şişirmemek için yalnızca mesaj metni ve yerel imageUri saklanır (base64 asla kaydedilmez)
+        const sanitized = sessions
+            .filter((s) => Array.isArray(s?.messages) && s.messages.length > 0)
+            .map((s) => ({
+                ...s,
+                messages: s.messages.map(({ imageBase64, base64, ...rest }) => rest),
+            }));
+        AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(sanitized)).catch((e) =>
             console.warn('Sohbet geçmişi kaydedilemedi:', e)
         );
     }, [sessions, loaded]);
@@ -434,6 +466,7 @@ export default function AssistantScreen({ navigation, route }) {
         setEditingMsgId(null);
         setEditingText('');
         setInput('');
+        setPendingImage(null);
     }, [stopGeneration]);
 
     useEffect(() => {
@@ -441,6 +474,8 @@ export default function AssistantScreen({ navigation, route }) {
             if (navigation.isFocused()) {
                 Keyboard.dismiss();
                 setMenuMessage(null);
+                setPreviewImageUri(null);
+                setPreviewError(false);
                 setDrawerVisible(false);
                 slide.setValue(-DRAWER_WIDTH);
                 startNewChat();
@@ -453,6 +488,7 @@ export default function AssistantScreen({ navigation, route }) {
         setActiveId(id);
         setEditingMsgId(null);
         setEditingText('');
+        setPendingImage(null);
         closeDrawer();
         scrollToEnd(false);
     };
@@ -476,6 +512,18 @@ export default function AssistantScreen({ navigation, route }) {
     };
 
     /* ------------------------ Uzun basma menüsü ------------------------ */
+    const openImagePreview = useCallback((uri) => {
+        if (!uri) return;
+        Keyboard.dismiss();
+        setPreviewError(false);
+        setPreviewImageUri(uri);
+    }, []);
+
+    const closeImagePreview = useCallback(() => {
+        setPreviewImageUri(null);
+        setPreviewError(false);
+    }, []);
+
     const openMessageMenu = useCallback((message) => {
         if (!message) return;
         Keyboard.dismiss();
@@ -537,15 +585,83 @@ export default function AssistantScreen({ navigation, route }) {
         });
     }, [navigation, openDrawer, startNewChat, styles, COLORS]);
 
+    /* ------------------------------ Fotoğraf seçimi ------------------------------ */
+    const pickFromCamera = async () => {
+        try {
+            const perm = await ImagePicker.requestCameraPermissionsAsync();
+            if (!perm.granted) {
+                Alert.alert('İzin Gerekli', 'Kamerayı kullanabilmek için izin vermelisin.');
+                return;
+            }
+            const res = await ImagePicker.launchCameraAsync({
+                mediaTypes: ['images'],
+                base64: true,
+                quality: 0.6,
+            });
+            if (!res.canceled && res.assets?.length) {
+                const a = res.assets[0];
+                if (a?.base64) {
+                    setPendingImage({
+                        uri: a.uri,
+                        base64: a.base64,
+                        mimeType: a.mimeType || 'image/jpeg',
+                    });
+                }
+            }
+        } catch (e) {
+            Alert.alert('Hata', 'Kamera açılamadı.');
+        }
+    };
+
+    const pickFromGallery = async () => {
+        try {
+            const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+            if (!perm.granted) {
+                Alert.alert(
+                    'İzin Gerekli',
+                    'Galeriden fotoğraf seçebilmek için izin vermelisin.'
+                );
+                return;
+            }
+            const res = await ImagePicker.launchImageLibraryAsync({
+                mediaTypes: ['images'],
+                base64: true,
+                quality: 0.6,
+            });
+            if (!res.canceled && res.assets?.length) {
+                const a = res.assets[0];
+                if (a?.base64) {
+                    setPendingImage({
+                        uri: a.uri,
+                        base64: a.base64,
+                        mimeType: a.mimeType || 'image/jpeg',
+                    });
+                }
+            }
+        } catch (e) {
+            Alert.alert('Hata', 'Galeri açılamadı.');
+        }
+    };
+
+    const handleAttachPhoto = () => {
+        if (loading) return;
+        Keyboard.dismiss();
+        Alert.alert('Fotoğraf Ekle', 'Fotoğrafı nasıl eklemek istersin?', [
+            { text: 'Kamerayla Çek', onPress: pickFromCamera },
+            { text: 'Galeriden Seç', onPress: pickFromGallery },
+            { text: 'Vazgeç', style: 'cancel' },
+        ]);
+    };
+
     /* ------------------------------ Gönderme ------------------------------ */
-    const requestAssistantReply = async (sessionId, nextMessages) => {
+    const requestAssistantReply = async (sessionId, nextMessages, imagePayload = null) => {
         setLoadingId(sessionId);
         scrollToEnd();
 
         const controller = new AbortController();
         abortControllerRef.current = controller;
 
-        const reply = await askAssistant(nextMessages, controller.signal);
+        const reply = await askAssistant(nextMessages, controller.signal, imagePayload);
         if (abortControllerRef.current === controller) {
             abortControllerRef.current = null;
         }
@@ -575,7 +691,9 @@ export default function AssistantScreen({ navigation, route }) {
     };
 
     const send = async (rawText, { forceNew = false } = {}) => {
-        const text = (rawText ?? input).trim();
+        const attached = rawText === undefined ? pendingImage : null;
+        const typedText = (rawText ?? input).trim();
+        const text = typedText || (attached ? DEFAULT_IMAGE_PROMPT : '');
         if (!text || (!forceNew && loading)) return;
 
         if (abortControllerRef.current) {
@@ -584,7 +702,15 @@ export default function AssistantScreen({ navigation, route }) {
         }
 
         const now = Date.now();
-        const userMsg = { id: `u${now}`, role: 'user', text };
+        const userMsg = {
+            id: `u${now}`,
+            role: 'user',
+            text,
+            ...(attached?.uri ? { imageUri: attached.uri } : {}),
+        };
+        const imagePayload = attached?.base64
+            ? { base64: attached.base64, mimeType: attached.mimeType || 'image/jpeg' }
+            : null;
         const createNew = forceNew || activeId === null;
         const sessionId = createNew ? `s${now}` : activeId;
         const next = createNew ? [userMsg] : [...messages, userMsg];
@@ -605,8 +731,9 @@ export default function AssistantScreen({ navigation, route }) {
         setEditingMsgId(null);
         setEditingText('');
         setInput('');
+        if (attached) setPendingImage(null);
 
-        await requestAssistantReply(sessionId, next);
+        await requestAssistantReply(sessionId, next, imagePayload);
     };
 
     const saveInlineEdit = async () => {
@@ -765,6 +892,7 @@ export default function AssistantScreen({ navigation, route }) {
                             onCancelEdit={cancelInlineEdit}
                             onSaveEdit={saveInlineEdit}
                             onLongPressMessage={openMessageMenu}
+                            onPressImage={openImagePreview}
                             onApplyAction={handleApplyAction}
                             onApplyProfileAction={handleApplyProfileAction}
                             applyingId={applyingId}
@@ -801,7 +929,53 @@ export default function AssistantScreen({ navigation, route }) {
                 </View>
             )}
 
+            {pendingImage && (
+                <View style={styles.pendingBar}>
+                    <View style={styles.pendingThumbWrap}>
+                        <TouchableOpacity
+                            activeOpacity={0.85}
+                            onPress={() => openImagePreview(pendingImage.uri)}
+                            accessibilityRole="imagebutton"
+                            accessibilityLabel="Seçili fotoğrafı tam ekran görüntüle"
+                        >
+                            <Image
+                                source={{ uri: pendingImage.uri }}
+                                style={styles.pendingThumb}
+                                resizeMode="cover"
+                            />
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                            style={styles.pendingRemoveBtn}
+                            onPress={() => setPendingImage(null)}
+                            hitSlop={6}
+                            accessibilityLabel="Fotoğrafı kaldır"
+                        >
+                            <Ionicons name="close" size={13} color={COLORS.primaryText} />
+                        </TouchableOpacity>
+                    </View>
+                    <View style={{ flex: 1, marginLeft: 10 }}>
+                        <Text style={styles.pendingTitle}>Fotoğraf eklendi</Text>
+                        <Text style={styles.pendingHint} numberOfLines={1}>
+                            İstersen soru yaz ya da doğrudan gönder
+                        </Text>
+                    </View>
+                </View>
+            )}
+
             <View style={styles.inputBar}>
+                <TouchableOpacity
+                    style={[styles.attachBtn, loading && styles.attachBtnDisabled]}
+                    onPress={handleAttachPhoto}
+                    disabled={loading}
+                    hitSlop={6}
+                    accessibilityLabel="Fotoğraf ekle"
+                >
+                    <Ionicons
+                        name="camera-outline"
+                        size={22}
+                        color={pendingImage ? COLORS.primary : COLORS.textSecondary}
+                    />
+                </TouchableOpacity>
                 <TextInput
                     ref={inputRef}
                     style={styles.input}
@@ -823,14 +997,62 @@ export default function AssistantScreen({ navigation, route }) {
                     </TouchableOpacity>
                 ) : (
                     <TouchableOpacity
-                        style={[styles.sendBtn, !input.trim() && styles.sendBtnOff]}
+                        style={[
+                            styles.sendBtn,
+                            !(input.trim() || pendingImage) && styles.sendBtnOff,
+                        ]}
                         onPress={() => send()}
-                        disabled={!input.trim()}
+                        disabled={!(input.trim() || pendingImage)}
                     >
                         <Ionicons name="send" size={18} color={COLORS.primaryText} />
                     </TouchableOpacity>
                 )}
             </View>
+
+            {/* Tam ekran fotoğraf önizleme modalı */}
+            <Modal
+                visible={Boolean(previewImageUri)}
+                transparent={true}
+                animationType="fade"
+                statusBarTranslucent={true}
+                onRequestClose={closeImagePreview}
+            >
+                <Pressable style={styles.imagePreviewOverlay} onPress={closeImagePreview}>
+                    <TouchableOpacity
+                        style={[
+                            styles.imagePreviewCloseBtn,
+                            { top: Math.max(48, insets.top + 12) },
+                        ]}
+                        onPress={closeImagePreview}
+                        hitSlop={12}
+                        accessibilityRole="button"
+                        accessibilityLabel="Önizlemeyi kapat"
+                    >
+                        <Ionicons name="close" size={26} color="#FFFFFF" />
+                    </TouchableOpacity>
+                    {previewError ? (
+                        <View style={styles.imagePreviewErrorWrap}>
+                            <Ionicons
+                                name="image-outline"
+                                size={40}
+                                color="rgba(255, 255, 255, 0.7)"
+                            />
+                            <Text style={styles.imagePreviewErrorText}>
+                                Fotoğraf artık cihazda bulunamadı.
+                            </Text>
+                        </View>
+                    ) : (
+                        !!previewImageUri && (
+                            <Image
+                                source={{ uri: previewImageUri }}
+                                style={styles.imagePreviewImg}
+                                resizeMode="contain"
+                                onError={() => setPreviewError(true)}
+                            />
+                        )
+                    )}
+                </Pressable>
+            </Modal>
 
             {/* Mesaj uzun basma menüsü */}
             <Modal
@@ -974,6 +1196,13 @@ const createStyles = (COLORS) => StyleSheet.create({
     rowAssistant: { justifyContent: 'flex-start' },
     bubble: { maxWidth: '82%', paddingVertical: 11, paddingHorizontal: 15, borderRadius: 20 },
     bubbleUser: { backgroundColor: COLORS.primary, borderBottomRightRadius: 6 },
+    bubbleImage: {
+        width: 176,
+        height: 140,
+        borderRadius: 12,
+        marginBottom: 8,
+        backgroundColor: COLORS.surfaceSoft,
+    },
     bubbleAssistant: {
         flex: 1,
         flexDirection: 'row',
@@ -1180,6 +1409,51 @@ const createStyles = (COLORS) => StyleSheet.create({
         color: COLORS.textSecondary,
         fontStyle: 'italic',
     },
+    pendingBar: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        paddingHorizontal: 14,
+        paddingTop: 10,
+        paddingBottom: 6,
+        backgroundColor: COLORS.surface,
+        borderTopWidth: 1,
+        borderTopColor: COLORS.border,
+    },
+    pendingThumbWrap: {
+        position: 'relative',
+    },
+    pendingThumb: {
+        width: 56,
+        height: 56,
+        borderRadius: 12,
+        backgroundColor: COLORS.surfaceSoft,
+        borderWidth: 1,
+        borderColor: COLORS.border,
+    },
+    pendingRemoveBtn: {
+        position: 'absolute',
+        top: -6,
+        right: -6,
+        width: 22,
+        height: 22,
+        borderRadius: 11,
+        backgroundColor: COLORS.primary,
+        alignItems: 'center',
+        justifyContent: 'center',
+        borderWidth: 1.5,
+        borderColor: COLORS.surface,
+    },
+    pendingTitle: {
+        fontSize: 13,
+        fontFamily: FONT.semibold,
+        color: COLORS.text,
+    },
+    pendingHint: {
+        fontSize: 11.5,
+        fontFamily: FONT.regular,
+        color: COLORS.textSecondary,
+        marginTop: 2,
+    },
     inputBar: {
         flexDirection: 'row',
         alignItems: 'flex-end',
@@ -1188,6 +1462,18 @@ const createStyles = (COLORS) => StyleSheet.create({
         borderTopWidth: 1,
         borderTopColor: COLORS.border,
     },
+    attachBtn: {
+        width: 40,
+        height: 40,
+        borderRadius: 20,
+        marginRight: 8,
+        backgroundColor: COLORS.surfaceSoft,
+        borderWidth: 1,
+        borderColor: COLORS.border,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    attachBtnDisabled: { opacity: 0.45 },
     input: {
         fontFamily: FONT.regular, flex: 1,
         maxHeight: 110,
@@ -1255,4 +1541,38 @@ const createStyles = (COLORS) => StyleSheet.create({
     sessionRowActive: { backgroundColor: COLORS.primaryLight },
     sessionTitle: { fontFamily: FONT.regular, flex: 1, fontSize: 15, color: COLORS.text, marginRight: 10 },
     sessionTitleActive: { color: COLORS.primary, fontFamily: FONT.bold },
+    imagePreviewOverlay: {
+        flex: 1,
+        backgroundColor: 'rgba(0, 0, 0, 0.92)',
+        justifyContent: 'center',
+        alignItems: 'center',
+    },
+    imagePreviewCloseBtn: {
+        position: 'absolute',
+        right: 20,
+        zIndex: 2,
+        width: 42,
+        height: 42,
+        borderRadius: 21,
+        backgroundColor: 'rgba(255, 255, 255, 0.16)',
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    imagePreviewImg: {
+        width: '100%',
+        height: '82%',
+    },
+    imagePreviewErrorWrap: {
+        paddingHorizontal: 32,
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 12,
+    },
+    imagePreviewErrorText: {
+        color: '#FFFFFF',
+        fontSize: 15,
+        fontFamily: FONT.medium,
+        textAlign: 'center',
+        lineHeight: 22,
+    },
 });

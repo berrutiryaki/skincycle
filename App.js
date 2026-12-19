@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { View } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { NavigationContainer, DefaultTheme, DarkTheme } from '@react-navigation/native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -17,13 +18,33 @@ import RoutineScreen from './src/screens/RoutineScreen';
 import ScannerScreen from './src/screens/ScannerScreen';
 import AssistantScreen from './src/screens/AssistantScreen';
 import ProfileScreen from './src/screens/ProfileScreen';
+import OnboardingModal from './src/components/OnboardingModal';
 import { ThemeProvider, useTheme } from './src/context/ThemeContext';
 import { FONT } from './src/theme';
 
+const ONBOARDING_KEY = '@skincycle_onboarding_seen';
 const Tab = createBottomTabNavigator();
 
 function AppNavigator() {
   const { colors, isDark } = useTheme();
+  const [showOnboarding, setShowOnboarding] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    AsyncStorage.getItem(ONBOARDING_KEY)
+      .then((seen) => {
+        if (alive && seen !== 'true') setShowOnboarding(true);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const handleOnboardingDone = useCallback(() => {
+    setShowOnboarding(false);
+    AsyncStorage.setItem(ONBOARDING_KEY, 'true').catch(() => {});
+  }, []);
 
   const navTheme = {
     ...(isDark ? DarkTheme : DefaultTheme),
@@ -93,6 +114,7 @@ function AppNavigator() {
         <Tab.Screen name="Cilt Asistanı" component={AssistantScreen} />
         <Tab.Screen name="Profil" component={ProfileScreen} />
       </Tab.Navigator>
+      <OnboardingModal visible={showOnboarding} onDone={handleOnboardingDone} />
     </NavigationContainer>
   );
 }

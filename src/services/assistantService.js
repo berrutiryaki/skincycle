@@ -15,7 +15,8 @@ import {
   syncGroupSteps,
 } from '../utils/routineUtils';
 
-const TIMEOUT_MS = 25000;
+const TEXT_TIMEOUT_MS = 10000;
+const IMAGE_TIMEOUT_MS = 20000;
 const HISTORY_LIMIT = 8;
 
 const MODELS = [
@@ -32,6 +33,12 @@ Yalnızca cilt bakımı, kozmetik içerikler, aktif bileşen uyumu, cilt bariyer
 Yanıtların kısa, net ve Türkçe olsun. Markdown biçimi (yıldız, başlık işareti) kullanma; gerekirse sade madde işareti olarak "-" kullan.
 Cilt bakımı dışındaki soruları (kodlama, matematik, siyaset, yemek tarifi, genel sohbet vb.) şu cümleyle nazikçe reddet: "Ben yalnızca cilt bakımı ve içerik uyumu konularında yardımcı olabiliyorum."
 Tıbbi teşhis koyma. Ciddi, kalıcı veya şiddetli cilt sorunlarında mutlaka bir dermatoloğa başvurmayı hatırlat.
+Kullanıcı ürün, içerik listesi veya cilt/rutin fotoğrafı atarsa yalnızca cilt bakımı ve içerik uyumu çerçevesinde yardımcı ol; kesin tıbbi teşhis koyma, ciddi dermatolojik durumlarda dermatoloğa yönlendir.
+
+ÜRÜNLERİM VE İÇERİK LİSTESİ KURALI:
+- Canlı internete veya güncel kozmetik içerik (INCI) veritabanlarına erişimin yoktur. Kullanıcı ürünün içerik listesini fotoğraf veya metin olarak vermediyse, o ürünün içerik listesini "bulabiliyorum / erişebiliyorum" diye iddia etme ve ezberden uydurma.
+- Kullanıcının "Ürünlerim" listesine doğrudan ürün ekleme yetkin yoktur. Kullanıcı bir ürünü "Ürünlerim" listesine eklemeni isterse, bunu kesinlikle "Rutinlerim" ile karıştırma ve bu istek için <<<ROUTINE_ACTION>>> bloğu ASLA ÜRETME.
+- Bunun yerine kullanıcıya nazik ve kısa şekilde: doğru içerik analizi ve Ürünlerim listesine kaydetmek için ürünün arka etiketini İçerik Tara sekmesinden taratıp "+ Ürünlerime Ekle" butonunu kullanabileceğini (veya isterse ürünü sabah/akşam rutinine adım olarak ekleyebileceğini) söyle.
 
 RUTİN AKSİYONU KURALI:
 Kullanıcı açıkça bir rutin oluşturmanı, bir adım eklemeni veya mevcut sabah/akşam rutinini düzenlemeni isterse, önce normal kısa Türkçe yanıtını yaz; ardından yanıtının en sonuna YALNIZCA şu etiketler arasında geçerli bir JSON bloğu ekle:
@@ -49,6 +56,7 @@ Kullanıcı açıkça bir rutin oluşturmanı, bir adım eklemeni veya mevcut sa
 - Mevcut bir rutine adım eklerken veya sırasını düzenlerken, önceden [BAĞLI_ID: ...] ile bağlı olan adımları normal adıma dönüştürme; JSON içindeki steps dizisinde mutlaka "linkedId": "..." alanıyla koru.
 - "note" alanına ASLA gün bilgisi ("Her gün", "Pzt, Sal" vb.) yazma; gerçek bir kullanım talimatı yoksa "note": "" bırak.
 - Kullanıcı sadece soru soruyor, bilgi istiyor veya mevcut rutinini yorumlatıyorsa bu bloğu KESİNLİKLE ekleme.
+- Kullanıcı bir ürünü "Ürünlerim" listesine eklemek istiyorsa bu bloğu KESİNLİKLE ekleme; yalnızca açıkça sabah/akşam rutinine veya hatırlatıcılara ekleme/düzenleme istediğinde kullan.
 
 CİLT PROFİLİ AKSİYONU KURALI:
 Kullanıcı cilt tipini belirlemek veya mevcut cilt profilini güncellemek istediğinde, yeterli bilgiye ulaştığında (gerekirse önce 2-3 kısa soru sorup cevap aldıktan sonra) önce normal kısa Türkçe değerlendirmeni yaz; ardından yanıtının en sonuna YALNIZCA şu etiketler arasında geçerli bir JSON bloğu ekle:
@@ -106,7 +114,12 @@ const cleanText = (t) =>
     .replace(/^#{1,6}\s*/gm, '')
     .trim();
 
-const toContents = (messages, embedSystemInUser = false, systemPrompt = SYSTEM_PROMPT) => {
+const toContents = (
+  messages,
+  embedSystemInUser = false,
+  systemPrompt = SYSTEM_PROMPT,
+  image = null
+) => {
   const recent = messages
     .filter((m) => !m.isError && m.text)
     .slice(-HISTORY_LIMIT)
@@ -122,6 +135,30 @@ const toContents = (messages, embedSystemInUser = false, systemPrompt = SYSTEM_P
       role: 'user',
       parts: [{ text: `${systemPrompt}\n\nKullanıcı sorusu: ${recent[0].parts[0].text}` }],
     };
+  }
+
+  if (image?.base64 && recent.length > 0) {
+    let lastUserIdx = -1;
+    for (let i = recent.length - 1; i >= 0; i -= 1) {
+      if (recent[i].role === 'user') {
+        lastUserIdx = i;
+        break;
+      }
+    }
+    if (lastUserIdx >= 0) {
+      recent[lastUserIdx] = {
+        ...recent[lastUserIdx],
+        parts: [
+          ...recent[lastUserIdx].parts,
+          {
+            inline_data: {
+              mime_type: image.mimeType || 'image/jpeg',
+              data: image.base64,
+            },
+          },
+        ],
+      };
+    }
   }
 
   return recent;
@@ -448,7 +485,14 @@ const getOfflineFallback = (lastUserText) => {
  * - 404/400 hatalarında kalan anahtarları denemeden doğrudan sonraki modele geçer.
  * - externalSignal ile dışarıdan anında iptal edilebilir.
  */
-const runWithModelPool = async ({ keys, buildPayload, logLabel, externalSignal }) => {
+const runWithModelPool = async ({
+  keys,
+  buildPayload,
+  logLabel,
+  externalSignal,
+  timeoutMs = TEXT_TIMEOUT_MS,
+  preferVision = false,
+}) => {
   if (externalSignal?.aborted) {
     return { aborted: true, raw: null };
   }
@@ -456,10 +500,16 @@ const runWithModelPool = async ({ keys, buildPayload, logLabel, externalSignal }
   const startIdx = keyRoundRobin % keys.length;
   keyRoundRobin += 1;
   const orderedKeys = [...keys.slice(startIdx), ...keys.slice(0, startIdx)];
-  const orderedModels =
-    lastWorkingModel && MODELS.includes(lastWorkingModel)
-      ? [lastWorkingModel, ...MODELS.filter((m) => m !== lastWorkingModel)]
-      : MODELS;
+  const baseModels = preferVision
+    ? [...MODELS.filter((m) => !m.includes('gemma')), ...MODELS.filter((m) => m.includes('gemma'))]
+    : MODELS;
+  const canReuseLast =
+    lastWorkingModel &&
+    baseModels.includes(lastWorkingModel) &&
+    (!preferVision || !lastWorkingModel.includes('gemma'));
+  const orderedModels = canReuseLast
+    ? [lastWorkingModel, ...baseModels.filter((m) => m !== lastWorkingModel)]
+    : baseModels;
 
   for (const model of orderedModels) {
     if (externalSignal?.aborted) {
@@ -483,7 +533,7 @@ const runWithModelPool = async ({ keys, buildPayload, logLabel, externalSignal }
         encodeURIComponent(apiKey);
 
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
       const onExternalAbort = () => controller.abort();
       if (externalSignal) {
         externalSignal.addEventListener('abort', onExternalAbort, { once: true });
@@ -526,7 +576,7 @@ const runWithModelPool = async ({ keys, buildPayload, logLabel, externalSignal }
   return { aborted: false, raw: null };
 };
 
-export const askAssistant = async (messages, externalSignal) => {
+export const askAssistant = async (messages, externalSignal, image = null) => {
   if (externalSignal?.aborted) {
     return { isError: false, aborted: true, text: '', action: null, profileAction: null };
   }
@@ -541,7 +591,8 @@ export const askAssistant = async (messages, externalSignal) => {
     };
   }
 
-  const baseContents = toContents(messages, false);
+  const hasImage = !!(image && image.base64);
+  const baseContents = toContents(messages, false, SYSTEM_PROMPT, hasImage ? image : null);
   if (baseContents.length === 0) {
     return { isError: true, text: 'Lütfen önce bir soru yaz.', action: null, profileAction: null };
   }
@@ -560,8 +611,12 @@ export const askAssistant = async (messages, externalSignal) => {
     keys,
     logLabel: 'Asistan',
     externalSignal,
+    timeoutMs: hasImage ? IMAGE_TIMEOUT_MS : TEXT_TIMEOUT_MS,
+    preferVision: hasImage,
     buildPayload: (isGemma) => {
-      const contents = isGemma ? toContents(messages, true, fullSystemPrompt) : baseContents;
+      const contents = isGemma
+        ? toContents(messages, true, fullSystemPrompt, hasImage ? image : null)
+        : baseContents;
       const payload = {
         contents,
         generationConfig: { temperature: 0.5 },
